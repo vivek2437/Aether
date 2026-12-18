@@ -132,9 +132,61 @@ Run modes:
 Point any UCI-compatible GUI to the compiled release binary (`target/release/aether.exe` on Windows or `target/release/aether` on Linux/macOS):
 
 - **Arena**: `Engines -> Install New Engine...` -> select the `aether` binary -> protocol `UCI`.
-- **Cute Chess**: `Tools -> Settings -> Engines -> Add` -> select `aether`, Protocol `UCI`.
+- **Cute Chess**: `Tools -> Settings -> Engines -> +` -> select `aether.exe`, Protocol `UCI`.
 - **Lucas Chess**: `Tools -> Engines -> External engines -> New` -> browse to `aether`, Alias `Aether`.
 - **Scid / Scid vs. PC**: `Tools -> Analysis Engines -> New` -> Command = path to `aether`, Protocol `UCI`.
+
+### Visual Guide: Bot Testing & Elo Calibration in Cute Chess GUI
+
+Use **Cute Chess** alongside Stockfish's calibrated `UCI_Elo` limiter and the bundled [`openings.pgn`](openings.pgn) suite to measure Aether's Elo visually without scripts.
+
+```mermaid
+flowchart TD
+    A["1. Build Release Binary (cargo build --release)"] --> B["2. Tools > Settings > Engines > +"]
+    B --> C["Add Aether (Command: target/release/aether.exe, uci, Hash: 64)"]
+    B --> D["Add Stockfish (Protocol: uci, Threads: 1, Hash: 64)"]
+    D --> E["Stockfish Advanced: UCI_LimitStrength = on, UCI_Elo = 1600"]
+    C --> F["3. Tournament > New (Round-robin, 20+ games, openings.pgn, Repeat)"]
+    E --> F
+    F --> G["Time Control: Tournament Mode, Moves = 0, Time = 10 Seconds, Inc = 0.10s"]
+    G --> H["4. View > Tournament Results (Read Score % and Elo difference)"]
+    H --> I{"Score between 35% and 65%?"}
+    I -- "Yes" --> J["Estimated Elo = Stockfish UCI_Elo + Elo difference"]
+    I -- "Score > 65%" --> K["Raise Stockfish UCI_Elo (+200) and re-test"]
+    I -- "Score < 35%" --> L["Lower Stockfish UCI_Elo (-200) and re-test"]
+```
+
+1. **Add Engines (`Tools -> Settings -> Engines -> +` bottom-left):**
+   ```text
+   Name:              Aether
+   Command:           <path-to-repo>/target/release/aether.exe
+   Working Directory: <path-to-repo>/target/release
+   Protocol:          uci
+   ```
+   *(Click the **wrench icon -> Advanced** to set `Hash = 64`. For Stockfish, also set `Threads = 1`, check `UCI_LimitStrength`, and set `UCI_Elo = 1600`.)*
+
+2. **Configure Time Control (`Tournament -> New -> Time Control`):**
+   ```text
+   Mode:       (o) Tournament       [NOT Infinite!]
+   Moves:      0
+   Time:       10.00   [Seconds]    [Change Minutes -> Seconds!]
+   Increment:  0.10 sec
+   ```
+
+3. **Configure Games & Opening Variety (`Tournament -> New`):**
+   - **Tournament type**: `Round-robin`, **Games per encounter**: `20` (or `40`)
+   - **Opening suite**: `openings.pgn` (20 balanced ECO openings), **Repeat openings**: enabled so each engine plays White and Black
+
+4. **Read Your Live Results (`View -> Tournament Results`):**
+   - Cute Chess computes `Score % = (Wins + 0.5 * Draws) / Games` and **Elo difference** automatically:
+     | Score vs. `SF_1600` | Approx. Elo Difference | Estimated Aether Elo |
+     |---:|---:|---:|
+     | `24%` | `-200` | `~1400` |
+     | `36%` | `-100` | `~1500` |
+     | `50%` | `0` | `~1600` |
+     | `64%` | `+100` | `~1700` |
+     | `76%` | `+200` | `~1800` |
+   - To end a live human/bot game tab early in Cute Chess, close the game tab (`x` or `File -> Close`).
 
 ### Tournament Testing with `cutechess-cli` / `fastchess`
 
