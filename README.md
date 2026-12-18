@@ -246,3 +246,29 @@ cargo test --release --test perft -- --ignored
 6. **Killers & History Heuristic**: Tracks 2 quiet killer moves per ply that caused beta cutoffs, plus a side/from/to history table updated with a bounded gravity formula and halved at each root search.
 7. **Quiescence Search**: Extends tactical captures and promotions past horizon depth `0` to prevent horizon blunders; when in check, standing pat is disabled and all legal evasions are searched.
 8. **Tapered Evaluation**: Accumulates midgame and endgame scores separately alongside a 24-point material phase (`N=1, B=1, R=2, Q=4`), linearly interpolating `(mg * phase + eg * (24 - phase)) / 24` across material, PSTs, pawn structure, passed pawns, mobility, king safety, center control, and piece activity.
+
+---
+
+## Roadmap
+
+Planned high-impact strength and feature upgrades:
+
+- [ ] Static Exchange Evaluation (SEE) for quiescence pruning and capture ordering
+- [ ] Reverse Futility Pruning, Futility Pruning, Late Move Pruning, and logarithmic LMR
+- [ ] Automated Texel tuning for tapered evaluation weights
+- [ ] Smart time management (PV stability & fail-low time extensions)
+- [ ] Lazy SMP multi-threaded search (`Threads` UCI option)
+- [ ] Polyglot (`.bin`) opening book and Syzygy endgame tablebase support
+- [ ] NNUE evaluation network
+
+---
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for code guidelines, verification commands, and SPRT match testing requirements before opening a pull request.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
