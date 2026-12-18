@@ -194,5 +194,3 @@ cargo test --release --test perft -- --ignored
 6. **Killers & History Heuristic**: Tracks 2 quiet killer moves per ply that caused beta cutoffs, plus a side/from/to history table updated with a bounded gravity formula and halved at each root search.
 7. **Quiescence Search**: Extends tactical captures and promotions past horizon depth `0` to prevent horizon blunders; when in check, standing pat is disabled and all legal evasions are searched.
 8. **Tapered Evaluation**: Accumulates midgame and endgame scores separately alongside a 24-point material phase (`N=1, B=1, R=2, Q=4`), linearly interpolating `(mg * phase + eg * (24 - phase)) / 24` across material, PSTs, pawn structure, passed pawns, mobility, king safety, center control, and piece activity.
-#   A e t h e r  
- 
