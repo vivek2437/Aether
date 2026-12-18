@@ -249,20 +249,6 @@ cargo test --release --test perft -- --ignored
 
 ---
 
-## Roadmap
-
-Planned high-impact strength and feature upgrades:
-
-- [ ] Static Exchange Evaluation (SEE) for quiescence pruning and capture ordering
-- [ ] Reverse Futility Pruning, Futility Pruning, Late Move Pruning, and logarithmic LMR
-- [ ] Automated Texel tuning for tapered evaluation weights
-- [ ] Smart time management (PV stability & fail-low time extensions)
-- [ ] Lazy SMP multi-threaded search (`Threads` UCI option)
-- [ ] Polyglot (`.bin`) opening book and Syzygy endgame tablebase support
-- [ ] NNUE evaluation network
-
----
-
 ## Contributing
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for code guidelines, verification commands, and SPRT match testing requirements before opening a pull request.
