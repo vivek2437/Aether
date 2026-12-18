@@ -1,0 +1,11 @@
+[package]
+name = "aether"
+version = "0.1.0"
+edition = "2021"
+description = "Aether — a UCI-compatible chess engine written from scratch in Rust"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
