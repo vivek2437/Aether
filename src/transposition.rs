@@ -4,7 +4,9 @@ use crate::chess_move::Move;
 use crate::constants::MATE_THRESHOLD;
 
 /// Default transposition table size in megabytes.
-pub const DEFAULT_TT_MB: usize = 16;
+pub const DEFAULT_TT_MB: usize = 64;
+/// Hard upper cap for transposition table size in megabytes (hardware RAM limit).
+pub const MAX_TT_MB: usize = 256;
 
 /// Bound classification stored in a transposition table entry.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
@@ -77,9 +79,9 @@ pub struct TranspositionTable {
 }
 
 impl TranspositionTable {
-    /// Allocates a transposition table of approximately `mb` megabytes (minimum 1 MB).
+    /// Allocates a transposition table of approximately `mb` megabytes (`1..=MAX_TT_MB`).
     pub fn new_mb(mb: usize) -> Self {
-        let clamped_mb = mb.clamp(1, 4096);
+        let clamped_mb = mb.clamp(1, MAX_TT_MB);
         let bytes = clamped_mb * 1024 * 1024;
         let bucket_size = std::mem::size_of::<TTBucket>();
         let num_buckets = (bytes / bucket_size).max(1);
@@ -94,7 +96,12 @@ impl TranspositionTable {
         *self = Self::new_mb(mb);
     }
 
-    /// Clears all entries and resets age (used on `ucinewgame`).
+    /// Returns the number of 4-entry buckets currently allocated.
+    pub fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
+    /// Clears all entries and resets age (used on `ucinewgame` or `Clear Hash`).
     pub fn clear(&mut self) {
         self.buckets.fill(TTBucket::default());
         self.age = 1;
@@ -129,7 +136,15 @@ impl TranspositionTable {
     }
 
     /// Stores a position entry using age + depth replacement inside its 4-slot bucket.
-    pub fn store(&mut self, key: u64, best_move: Move, score: i32, depth: u8, bound: Bound, ply: usize) {
+    pub fn store(
+        &mut self,
+        key: u64,
+        best_move: Move,
+        score: i32,
+        depth: u8,
+        bound: Bound,
+        ply: usize,
+    ) {
         let idx = self.bucket_index(key);
         let age = self.age;
         let encoded_score = score_to_tt(score, ply);
@@ -150,7 +165,10 @@ impl TranspositionTable {
                 } else {
                     entry.best_move
                 };
-                if bound == Bound::Exact || depth + 2 >= entry.depth || entry.age() != age {
+                if bound == Bound::Exact
+                    || depth.saturating_add(2) >= entry.depth
+                    || entry.age() != age
+                {
                     *entry = TTEntry {
                         key,
                         best_move: kept_move,
@@ -254,5 +272,18 @@ mod tests {
 
         tt.new_search();
         assert!(tt.probe(0x1234_5678_9ABC_DEF0, 0).is_some());
+    }
+
+    #[test]
+    fn tt_size_clamped_to_bounds() {
+        let bucket_size = std::mem::size_of::<TTBucket>();
+        let min_tt = TranspositionTable::new_mb(0);
+        assert_eq!(min_tt.bucket_count(), (1024 * 1024) / bucket_size);
+
+        let capped_tt = TranspositionTable::new_mb(MAX_TT_MB * 4);
+        assert_eq!(
+            capped_tt.bucket_count(),
+            (MAX_TT_MB * 1024 * 1024) / bucket_size
+        );
     }
 }

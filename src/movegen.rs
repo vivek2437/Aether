@@ -120,9 +120,7 @@ impl LegalityContext {
 
         if mv.is_en_passant() {
             let cap_sq = Square::from_coords(to.file(), from.rank()).expect("valid ep cap sq");
-            let occ_after = (all_occ
-                ^ Bitboard::from_square(from)
-                ^ Bitboard::from_square(cap_sq))
+            let occ_after = (all_occ ^ Bitboard::from_square(from) ^ Bitboard::from_square(cap_sq))
                 | Bitboard::from_square(to);
             let active_enemies = !Bitboard::from_square(cap_sq);
             return !board.is_square_attacked_with_occ(
@@ -379,11 +377,15 @@ fn generate_pawn_moves(board: &Board, list: &mut MoveList, mode: GenMode) {
     let them_occ = board.color_occupancy(!us);
     let empty = !board.all_occupancy();
 
-    let (promo_rank, pre_promo_rank, double_dest_rank, push_delta): (Bitboard, Bitboard, Bitboard, i8) =
-        match us {
-            Color::White => (RANK_8, RANK_7, RANK_4, 8),
-            Color::Black => (RANK_1, RANK_2, RANK_5, -8),
-        };
+    let (promo_rank, pre_promo_rank, double_dest_rank, push_delta): (
+        Bitboard,
+        Bitboard,
+        Bitboard,
+        i8,
+    ) = match us {
+        Color::White => (RANK_8, RANK_7, RANK_4, 8),
+        Color::Black => (RANK_1, RANK_2, RANK_5, -8),
+    };
 
     let push_bb = |bb: Bitboard| -> Bitboard {
         match us {
@@ -418,8 +420,18 @@ fn generate_pawn_moves(board: &Board, list: &mut MoveList, mode: GenMode) {
 
     // Pawn diagonal captures (west and east).
     let (west_caps, west_delta, east_caps, east_delta): (Bitboard, i8, Bitboard, i8) = match us {
-        Color::White => (pawns.north_west() & them_occ, 7, pawns.north_east() & them_occ, 9),
-        Color::Black => (pawns.south_west() & them_occ, -9, pawns.south_east() & them_occ, -7),
+        Color::White => (
+            pawns.north_west() & them_occ,
+            7,
+            pawns.north_east() & them_occ,
+            9,
+        ),
+        Color::Black => (
+            pawns.south_west() & them_occ,
+            -9,
+            pawns.south_east() & them_occ,
+            -7,
+        ),
     };
 
     for to in west_caps & !promo_rank {

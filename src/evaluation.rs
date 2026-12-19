@@ -5,44 +5,171 @@ use std::ops::{Add, AddAssign, Neg, Sub, SubAssign};
 
 use crate::bitboard::{
     bishop_attacks, king_attacks, knight_attacks, pawn_attacks, rook_attacks, Bitboard, FILES,
-    FILE_C, FILE_D, FILE_E, FILE_F, RANKS, RANK_4, RANK_5,
+    FILE_C, FILE_D, FILE_E, FILE_F, LIGHT_SQUARES, RANKS, RANK_4, RANK_5,
 };
 use crate::board::Board;
 use crate::constants::{Color, PieceType, Square};
 
 /// Midgame and endgame packed evaluation pair (`Copy` value type passed by register).
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
-struct Score {
-    mg: i32,
-    eg: i32,
+pub(crate) struct Score {
+    pub(crate) mg: i32,
+    pub(crate) eg: i32,
 }
 
 impl Score {
-    const ZERO: Score = Score { mg: 0, eg: 0 };
-    #[inline] const fn new(mg: i32, eg: i32) -> Self { Self { mg, eg } }
+    pub(crate) const ZERO: Score = Score { mg: 0, eg: 0 };
+    #[inline]
+    pub(crate) const fn new(mg: i32, eg: i32) -> Self {
+        Self { mg, eg }
+    }
 }
 
 impl Add for Score {
     type Output = Self;
-    #[inline] fn add(self, rhs: Self) -> Self { Self::new(self.mg + rhs.mg, self.eg + rhs.eg) }
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.mg + rhs.mg, self.eg + rhs.eg)
+    }
 }
 impl AddAssign for Score {
-    #[inline] fn add_assign(&mut self, rhs: Self) { self.mg += rhs.mg; self.eg += rhs.eg; }
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        self.mg += rhs.mg;
+        self.eg += rhs.eg;
+    }
 }
 impl Sub for Score {
     type Output = Self;
-    #[inline] fn sub(self, rhs: Self) -> Self { Self::new(self.mg - rhs.mg, self.eg - rhs.eg) }
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.mg - rhs.mg, self.eg - rhs.eg)
+    }
 }
 impl SubAssign for Score {
-    #[inline] fn sub_assign(&mut self, rhs: Self) { self.mg -= rhs.mg; self.eg -= rhs.eg; }
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        self.mg -= rhs.mg;
+        self.eg -= rhs.eg;
+    }
 }
 impl Neg for Score {
     type Output = Self;
-    #[inline] fn neg(self) -> Self { Self::new(-self.mg, -self.eg) }
+    #[inline]
+    fn neg(self) -> Self {
+        Self::new(-self.mg, -self.eg)
+    }
+}
+
+/// Evaluation feature toggles for incremental Stage 5 ablation testing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct EvalConfig {
+    pub use_connected_pawns: bool,
+    pub use_eg_king_activity: bool,
+    pub use_endgame_scaling: bool,
+}
+
+impl Default for EvalConfig {
+    fn default() -> Self {
+        Self {
+            use_connected_pawns: false,
+            use_eg_king_activity: true,
+            use_endgame_scaling: true,
+        }
+    }
+}
+
+/// Abstract static evaluation boundary allowing future NNUE evaluators to plug into search cleanly.
+pub trait Evaluator {
+    /// Evaluates `board` in centipawns from the side-to-move's perspective.
+    fn evaluate(&self, board: &Board) -> i32;
+}
+
+/// Classical tapered midgame/endgame hand-crafted evaluation.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ClassicalEvaluator {
+    pub config: EvalConfig,
+}
+
+impl Evaluator for ClassicalEvaluator {
+    fn evaluate(&self, board: &Board) -> i32 {
+        evaluate_with_config(board, &self.config)
+    }
+}
+
+const PAWN_TABLE_ENTRIES: usize = 8192; // 8,192 * 32B = 256 KB
+
+#[derive(Copy, Clone, Debug, Default)]
+struct PawnEntry {
+    key: u64,
+    passed: [u64; 2],
+    mg: i16,
+    eg: i16,
+    flags: u8,
+    _pad: [u8; 3],
+}
+
+/// Fixed-size hash cache storing pure pawn-structure scores and passed-pawn bitboards.
+#[derive(Clone, Debug)]
+pub struct PawnTable {
+    entries: Vec<PawnEntry>,
+}
+
+impl Default for PawnTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PawnTable {
+    /// Creates an empty 256 KB pawn hash table.
+    pub fn new() -> Self {
+        Self {
+            entries: vec![PawnEntry::default(); PAWN_TABLE_ENTRIES],
+        }
+    }
+
+    /// Clears all cached pawn entries.
+    pub fn clear(&mut self) {
+        self.entries.fill(PawnEntry::default());
+    }
+
+    #[inline]
+    fn probe_or_compute(&mut self, board: &Board, use_connected: bool) -> (Score, [Bitboard; 2]) {
+        let white_pawns = board.pieces(Color::White, PieceType::Pawn);
+        let black_pawns = board.pieces(Color::Black, PieceType::Pawn);
+        if white_pawns.is_empty() && black_pawns.is_empty() {
+            return (Score::ZERO, [Bitboard::EMPTY; 2]);
+        }
+
+        let key = board.pawn_key();
+        let req_flag = 1u8 | (u8::from(use_connected) << 1);
+        let idx = (key as usize) & (PAWN_TABLE_ENTRIES - 1);
+        let slot = &self.entries[idx];
+        if slot.flags == req_flag && slot.key == key {
+            return (
+                Score::new(slot.mg as i32, slot.eg as i32),
+                [Bitboard(slot.passed[0]), Bitboard(slot.passed[1])],
+            );
+        }
+
+        let (score, passed) = evaluate_pawn_structure_both(white_pawns, black_pawns, use_connected);
+        if let (Ok(mg), Ok(eg)) = (i16::try_from(score.mg), i16::try_from(score.eg)) {
+            self.entries[idx] = PawnEntry {
+                key,
+                passed: [passed[0].0, passed[1].0],
+                mg,
+                eg,
+                flags: req_flag,
+                _pad: [0; 3],
+            };
+        }
+        (score, passed)
+    }
 }
 
 const TOTAL_PHASE: i32 = 24;
-const PHASE_WEIGHTS: [i32; 6] = [0, 1, 1, 2, 4, 0];
+pub(crate) const PHASE_WEIGHTS: [i32; 6] = [0, 1, 1, 2, 4, 0];
 
 const MG_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
 const EG_VALUES: [i32; 6] = [120, 310, 330, 520, 950, 0];
@@ -63,6 +190,8 @@ const ADJACENT_FILES: [Bitboard; 8] = [
 
 const PASSED_BONUS_MG: [i32; 8] = [0, 5, 10, 20, 35, 60, 100, 0];
 const PASSED_BONUS_EG: [i32; 8] = [0, 10, 20, 40, 70, 115, 175, 0];
+const CONNECTED_BONUS_MG: [i32; 8] = [0, 4, 6, 8, 14, 24, 36, 0];
+const CONNECTED_BONUS_EG: [i32; 8] = [0, 4, 6, 10, 18, 30, 45, 0];
 
 #[rustfmt::skip]
 const PAWN_MG_PST: [i32; 64] = [
@@ -160,13 +289,83 @@ const KING_EG_PST: [i32; 64] = [
     -50, -30, -30, -30, -30, -30, -30, -50,
 ];
 
-#[inline]
-fn pst_index(color: Color, sq: Square) -> usize {
-    match color {
-        Color::White => sq.flip_rank().index(),
-        Color::Black => sq.index(),
+const RANKS_AHEAD: [[Bitboard; 8]; 2] = {
+    let mut table = [[Bitboard::EMPTY; 8]; 2];
+    let mut r = 0usize;
+    while r < 8 {
+        let mut w_mask = 0u64;
+        let mut up = r + 1;
+        while up < 8 {
+            w_mask |= RANKS[up].0;
+            up += 1;
+        }
+        table[0][r] = Bitboard(w_mask);
+
+        let mut b_mask = 0u64;
+        let mut dn = 0usize;
+        while dn < r {
+            b_mask |= RANKS[dn].0;
+            dn += 1;
+        }
+        table[1][r] = Bitboard(b_mask);
+        r += 1;
     }
-}
+    table
+};
+
+const RANKS_BEHIND_EQ: [[Bitboard; 8]; 2] = {
+    let mut table = [[Bitboard::EMPTY; 8]; 2];
+    let mut r = 0usize;
+    while r < 8 {
+        let mut w_mask = 0u64;
+        let mut dn = 0usize;
+        while dn <= r {
+            w_mask |= RANKS[dn].0;
+            dn += 1;
+        }
+        table[0][r] = Bitboard(w_mask);
+
+        let mut b_mask = 0u64;
+        let mut up = r;
+        while up < 8 {
+            b_mask |= RANKS[up].0;
+            up += 1;
+        }
+        table[1][r] = Bitboard(b_mask);
+        r += 1;
+    }
+    table
+};
+
+/// Precomputed combined material + PST table indexed by `[color][piece_type][square]`.
+pub(crate) const PSQT: [[[Score; 64]; 6]; 2] = {
+    let mut table = [[[Score::ZERO; 64]; 6]; 2];
+    let mut c = 0usize;
+    while c < 2 {
+        let mut pt = 0usize;
+        while pt < 6 {
+            let mat_mg = MG_VALUES[pt];
+            let mat_eg = EG_VALUES[pt];
+            let mut sq = 0usize;
+            while sq < 64 {
+                let idx = if c == 0 { sq ^ 56 } else { sq };
+                let (pst_mg, pst_eg) = match pt {
+                    0 => (PAWN_MG_PST[idx], PAWN_EG_PST[idx]),
+                    1 => (KNIGHT_PST[idx], KNIGHT_PST[idx]),
+                    2 => (BISHOP_PST[idx], BISHOP_PST[idx]),
+                    3 => (ROOK_PST[idx], ROOK_PST[idx]),
+                    4 => (QUEEN_PST[idx], QUEEN_PST[idx]),
+                    _ => (KING_MG_PST[idx], KING_EG_PST[idx]),
+                };
+                table[c][pt][sq] = Score::new(mat_mg + pst_mg, mat_eg + pst_eg);
+                sq += 1;
+            }
+            pt += 1;
+        }
+        c += 1;
+    }
+    table
+};
 
 #[inline]
 fn relative_rank(color: Color, sq: Square) -> u8 {
@@ -176,38 +375,14 @@ fn relative_rank(color: Color, sq: Square) -> u8 {
     }
 }
 
+#[inline]
 fn ranks_ahead_mask(color: Color, rank: u8) -> Bitboard {
-    let mut mask = Bitboard::EMPTY;
-    match color {
-        Color::White => {
-            for r in (rank + 1)..8 {
-                mask |= RANKS[r as usize];
-            }
-        }
-        Color::Black => {
-            for r in 0..rank {
-                mask |= RANKS[r as usize];
-            }
-        }
-    }
-    mask
+    RANKS_AHEAD[color.index()][rank as usize]
 }
 
+#[inline]
 fn ranks_behind_or_equal_mask(color: Color, rank: u8) -> Bitboard {
-    let mut mask = Bitboard::EMPTY;
-    match color {
-        Color::White => {
-            for r in 0..=rank {
-                mask |= RANKS[r as usize];
-            }
-        }
-        Color::Black => {
-            for r in rank..8 {
-                mask |= RANKS[r as usize];
-            }
-        }
-    }
-    mask
+    RANKS_BEHIND_EQ[color.index()][rank as usize]
 }
 
 fn pawn_attacks_all(pawns: Bitboard, color: Color) -> Bitboard {
@@ -217,31 +392,131 @@ fn pawn_attacks_all(pawns: Bitboard, color: Color) -> Bitboard {
     }
 }
 
-/// Evaluates `board` in centipawns from the side-to-move's perspective.
+/// Evaluates `board` in centipawns from the side-to-move's perspective using default [`EvalConfig`].
 pub fn evaluate(board: &Board) -> i32 {
-    let mut total = Score::ZERO;
-    let mut phase = 0i32;
+    evaluate_with_config(board, &EvalConfig::default())
+}
+
+/// Evaluates `board` in centipawns from the side-to-move's perspective with explicit [`EvalConfig`].
+pub fn evaluate_with_config(board: &Board, config: &EvalConfig) -> i32 {
+    let white_pawns = board.pieces(Color::White, PieceType::Pawn);
+    let black_pawns = board.pieces(Color::Black, PieceType::Pawn);
+    let (pawn_score, passed) = if white_pawns.is_empty() && black_pawns.is_empty() {
+        (Score::ZERO, [Bitboard::EMPTY; 2])
+    } else {
+        evaluate_pawn_structure_both(white_pawns, black_pawns, config.use_connected_pawns)
+    };
+    evaluate_with_pawn_terms(board, config, pawn_score, passed)
+}
+
+/// Evaluates `board` using `pawn_table` to cache pure pawn-structure terms.
+pub fn evaluate_with_cache(board: &Board, config: &EvalConfig, pawn_table: &mut PawnTable) -> i32 {
+    let (pawn_score, passed) = pawn_table.probe_or_compute(board, config.use_connected_pawns);
+    evaluate_with_pawn_terms(board, config, pawn_score, passed)
+}
+
+#[inline]
+fn evaluate_with_pawn_terms(
+    board: &Board,
+    config: &EvalConfig,
+    pawn_score: Score,
+    passed: [Bitboard; 2],
+) -> i32 {
+    let mut total = Score::new(board.psqt_mg(), board.psqt_eg()) + pawn_score;
 
     for color in Color::ALL {
-        let sign = if color == Color::White { 1 } else { -1 };
-        let (side_score, side_phase) = evaluate_side(board, color);
-        if sign > 0 {
+        let side_score = evaluate_side(board, color, passed[color.index()], config);
+        if color == Color::White {
             total += side_score;
         } else {
             total -= side_score;
         }
-        phase += side_phase;
     }
 
-    let clamped_phase = phase.clamp(0, TOTAL_PHASE);
-    let white_pov =
+    let clamped_phase = board.raw_game_phase().clamp(0, TOTAL_PHASE);
+    let mut white_pov =
         (total.mg * clamped_phase + total.eg * (TOTAL_PHASE - clamped_phase)) / TOTAL_PHASE;
+
+    if config.use_endgame_scaling {
+        let scale = endgame_scale_factor(board, white_pov);
+        white_pov = (white_pov * scale) / 100;
+    }
 
     if board.side_to_move() == Color::White {
         white_pov
     } else {
         -white_pov
     }
+}
+
+/// Returns a percentage scaling factor (`10..=100`) for insufficient/drawish endgame imbalances.
+fn endgame_scale_factor(board: &Board, white_pov: i32) -> i32 {
+    if white_pov == 0 {
+        return 100;
+    }
+    if board.is_insufficient_material() {
+        return 10;
+    }
+    let strong = if white_pov > 0 {
+        Color::White
+    } else {
+        Color::Black
+    };
+    let weak = !strong;
+
+    let strong_pawns = board.pieces(strong, PieceType::Pawn).count();
+    let weak_pawns = board.pieces(weak, PieceType::Pawn).count();
+    let strong_n = board.pieces(strong, PieceType::Knight).count();
+    let weak_n = board.pieces(weak, PieceType::Knight).count();
+    let strong_b = board.pieces(strong, PieceType::Bishop).count();
+    let weak_b = board.pieces(weak, PieceType::Bishop).count();
+    let strong_r = board.pieces(strong, PieceType::Rook).count();
+    let weak_r = board.pieces(weak, PieceType::Rook).count();
+    let strong_q = board.pieces(strong, PieceType::Queen).count();
+    let weak_q = board.pieces(weak, PieceType::Queen).count();
+
+    // Bare K+N+N vs K cannot force mate with sane defense.
+    let weak_bare_king =
+        (board.color_occupancy(weak) ^ Bitboard::from_square(board.king_square(weak))).is_empty();
+    if weak_bare_king
+        && strong_pawns == 0
+        && strong_q == 0
+        && strong_r == 0
+        && strong_b == 0
+        && strong_n == 2
+    {
+        return 12;
+    }
+
+    // Pure opposite-colored bishops with <= 2 pawn differential is strongly drawish.
+    if strong_q == 0
+        && weak_q == 0
+        && strong_r == 0
+        && weak_r == 0
+        && strong_n == 0
+        && weak_n == 0
+        && strong_b == 1
+        && weak_b == 1
+    {
+        let wb_light =
+            (board.pieces(Color::White, PieceType::Bishop) & LIGHT_SQUARES).is_not_empty();
+        let bb_light =
+            (board.pieces(Color::Black, PieceType::Bishop) & LIGHT_SQUARES).is_not_empty();
+        if wb_light != bb_light && (strong_pawns as i32 - weak_pawns as i32).abs() <= 2 {
+            return 50;
+        }
+    }
+
+    // Without pawns, a minor-piece advantage (< 400 cp non-pawn diff) rarely wins.
+    if strong_pawns == 0 {
+        let strong_np = (strong_n * 320 + strong_b * 330 + strong_r * 500 + strong_q * 900) as i32;
+        let weak_np = (weak_n * 320 + weak_b * 330 + weak_r * 500 + weak_q * 900) as i32;
+        if strong_np - weak_np < 400 {
+            return 50;
+        }
+    }
+
+    100
 }
 
 /// Computes the game phase (`0` = pure endgame, `24` = full starting material).
@@ -260,9 +535,13 @@ pub fn game_phase(board: &Board) -> i32 {
     phase.clamp(0, TOTAL_PHASE)
 }
 
-fn evaluate_side(board: &Board, color: Color) -> (Score, i32) {
+fn evaluate_side(
+    board: &Board,
+    color: Color,
+    passed_pawns: Bitboard,
+    config: &EvalConfig,
+) -> Score {
     let mut score = Score::ZERO;
-    let mut phase = 0i32;
 
     let us_occ = board.color_occupancy(color);
     let all_occ = board.all_occupancy();
@@ -271,34 +550,24 @@ fn evaluate_side(board: &Board, color: Color) -> (Score, i32) {
     let enemy_pawn_ctrl = pawn_attacks_all(their_pawns, !color);
     let safe_mobility_area = !us_occ & !enemy_pawn_ctrl;
 
-    // 1. Material, PSTs, and game phase accumulation.
-    for pt in PieceType::ALL {
-        let bb = board.pieces(color, pt);
-        phase += (bb.count() as i32) * PHASE_WEIGHTS[pt.index()];
-        let mat_mg = MG_VALUES[pt.index()];
-        let mat_eg = EG_VALUES[pt.index()];
-
-        for sq in bb {
-            let idx = pst_index(color, sq);
-            let (pst_mg, pst_eg) = match pt {
-                PieceType::Pawn => (PAWN_MG_PST[idx], PAWN_EG_PST[idx]),
-                PieceType::Knight => (KNIGHT_PST[idx], KNIGHT_PST[idx]),
-                PieceType::Bishop => (BISHOP_PST[idx], BISHOP_PST[idx]),
-                PieceType::Rook => (ROOK_PST[idx], ROOK_PST[idx]),
-                PieceType::Queen => (QUEEN_PST[idx], QUEEN_PST[idx]),
-                PieceType::King => (KING_MG_PST[idx], KING_EG_PST[idx]),
-            };
-            score += Score::new(mat_mg + pst_mg, mat_eg + pst_eg);
-        }
-    }
-
-    // 2. Bishop pair.
+    // 1. Bishop pair (material, PSTs, and phase are maintained incrementally on `Board`).
     if board.pieces(color, PieceType::Bishop).count() >= 2 {
         score += Score::new(30, 50);
     }
 
-    // 3. Pawn structure (doubled, isolated, backward) & passed pawns.
-    score += evaluate_pawns(our_pawns, their_pawns, all_occ, color);
+    // 3. Passed-pawn dynamics depending on blockers and king positions.
+    let our_king_sq = board.king_square(color);
+    let enemy_king_sq = board.king_square(!color);
+    if passed_pawns.is_not_empty() {
+        score += evaluate_passer_dynamics(
+            passed_pawns,
+            all_occ,
+            color,
+            our_king_sq,
+            enemy_king_sq,
+            config.use_eg_king_activity,
+        );
+    }
 
     // 4. Center control (pawns occupying core center + pawn attacks on core center).
     let center_pawns = (our_pawns & CORE_CENTER).count() as i32;
@@ -306,7 +575,6 @@ fn evaluate_side(board: &Board, color: Color) -> (Score, i32) {
     score += Score::new(center_pawns * 15 + center_pawn_ctrl * 6, center_pawns * 5);
 
     // 5. Piece activity (mobility, knight outposts, rooks on open/semi-open files & 7th, king safety).
-    let enemy_king_sq = board.king_square(!color);
     let enemy_king_zone = king_attacks(enemy_king_sq) | Bitboard::from_square(enemy_king_sq);
     let mut king_attackers = 0i32;
     let mut king_attack_weight = 0i32;
@@ -385,18 +653,54 @@ fn evaluate_side(board: &Board, color: Color) -> (Score, i32) {
     }
 
     // 6. Own king safety: pawn shield and open/semi-open files near king.
-    score += evaluate_king_safety(board.king_square(color), color, our_pawns, their_pawns);
+    score += evaluate_king_safety(our_king_sq, color, our_pawns, their_pawns);
 
-    (score, phase)
+    // 7. Endgame king mop-up when opponent is reduced to a bare king.
+    if config.use_eg_king_activity {
+        let their_occ = board.color_occupancy(!color);
+        if (their_occ ^ Bitboard::from_square(enemy_king_sq)).is_empty()
+            && !board.is_insufficient_material()
+        {
+            let ef = (enemy_king_sq.file() as i32) * 2 - 7;
+            let er = (enemy_king_sq.rank() as i32) * 2 - 7;
+            let center_dist = ef.abs().max(er.abs()); // 1..=7
+            let kf_dist = (our_king_sq.file() as i32 - enemy_king_sq.file() as i32).abs();
+            let kr_dist = (our_king_sq.rank() as i32 - enemy_king_sq.rank() as i32).abs();
+            let manhattan = kf_dist + kr_dist; // 2..=14
+            score += Score::new(0, center_dist * 8 + (14 - manhattan) * 4);
+        }
+    }
+
+    score
 }
 
-fn evaluate_pawns(
+#[inline]
+fn chebyshev_distance(a: Square, b: Square) -> i32 {
+    let df = (a.file() as i32 - b.file() as i32).abs();
+    let dr = (a.rank() as i32 - b.rank() as i32).abs();
+    df.max(dr)
+}
+
+fn evaluate_pawn_structure_both(
+    white_pawns: Bitboard,
+    black_pawns: Bitboard,
+    use_connected_pawns: bool,
+) -> (Score, [Bitboard; 2]) {
+    let (w_score, w_passed) =
+        evaluate_pawn_structure_side(white_pawns, black_pawns, Color::White, use_connected_pawns);
+    let (b_score, b_passed) =
+        evaluate_pawn_structure_side(black_pawns, white_pawns, Color::Black, use_connected_pawns);
+    (w_score - b_score, [w_passed, b_passed])
+}
+
+fn evaluate_pawn_structure_side(
     our_pawns: Bitboard,
     their_pawns: Bitboard,
-    all_occ: Bitboard,
     color: Color,
-) -> Score {
+    use_connected_pawns: bool,
+) -> (Score, Bitboard) {
     let mut score = Score::ZERO;
+    let mut passed = Bitboard::EMPTY;
 
     for sq in our_pawns {
         let file = sq.file() as usize;
@@ -408,6 +712,15 @@ fn evaluate_pawns(
         // Doubled pawn: penalize when another friendly pawn sits ahead on the same file.
         if (our_pawns & FILES[file] & ahead).is_not_empty() {
             score -= Score::new(12, 20);
+        }
+
+        // Connected pawns (phalanx or diagonally supported from behind).
+        if use_connected_pawns {
+            let phalanx = our_pawns & adj_files & RANKS[rank as usize];
+            let supported = pawn_attacks(!color, sq) & our_pawns;
+            if phalanx.is_not_empty() || supported.is_not_empty() {
+                score += Score::new(CONNECTED_BONUS_MG[rel_rank], CONNECTED_BONUS_EG[rel_rank]);
+            }
         }
 
         // Isolated vs backward pawn.
@@ -429,27 +742,44 @@ fn evaluate_pawns(
         // Passed pawn: no enemy pawns ahead on same or adjacent files.
         let passed_span = (FILES[file] | adj_files) & ahead;
         if (their_pawns & passed_span).is_empty() {
+            passed |= Bitboard::from_square(sq);
             score += Score::new(PASSED_BONUS_MG[rel_rank], PASSED_BONUS_EG[rel_rank]);
             if (pawn_attacks(!color, sq) & our_pawns).is_not_empty() {
                 score += Score::new(6, 12);
             }
-            if let Some(stop_sq) = sq.offset(0, color.pawn_push_delta().signum()) {
-                if !all_occ.contains(stop_sq) {
-                    score += Score::new(0, 10);
-                }
-            }
         }
     }
 
+    (score, passed)
+}
+
+#[inline]
+fn evaluate_passer_dynamics(
+    passed_pawns: Bitboard,
+    all_occ: Bitboard,
+    color: Color,
+    our_king_sq: Square,
+    enemy_king_sq: Square,
+    use_eg_king_activity: bool,
+) -> Score {
+    let mut score = Score::ZERO;
+    let push_dir = color.pawn_push_delta().signum();
+    for sq in passed_pawns {
+        if let Some(stop_sq) = sq.offset(0, push_dir) {
+            if !all_occ.contains(stop_sq) {
+                score += Score::new(0, 10);
+            }
+        }
+        if use_eg_king_activity {
+            let our_dist = chebyshev_distance(our_king_sq, sq);
+            let enemy_dist = chebyshev_distance(enemy_king_sq, sq);
+            score += Score::new(0, (enemy_dist - our_dist) * 4);
+        }
+    }
     score
 }
 
-fn is_knight_outpost(
-    sq: Square,
-    color: Color,
-    our_pawns: Bitboard,
-    their_pawns: Bitboard,
-) -> bool {
+fn is_knight_outpost(sq: Square, color: Color, our_pawns: Bitboard, their_pawns: Bitboard) -> bool {
     let rel_rank = relative_rank(color, sq);
     if !(3..=5).contains(&rel_rank) {
         return false;
@@ -514,22 +844,46 @@ mod tests {
 
     fn mirror_fen(fen: &str) -> String {
         let f: Vec<&str> = fen.split_whitespace().collect();
-        let ranks: Vec<String> = f[0].split('/').rev().map(|r| {
-            r.chars().map(|ch| match ch {
-                'A'..='Z' => ch.to_ascii_lowercase(),
-                'a'..='z' => ch.to_ascii_uppercase(),
-                _ => ch,
-            }).collect()
-        }).collect();
+        let ranks: Vec<String> = f[0]
+            .split('/')
+            .rev()
+            .map(|r| {
+                r.chars()
+                    .map(|ch| match ch {
+                        'A'..='Z' => ch.to_ascii_lowercase(),
+                        'a'..='z' => ch.to_ascii_uppercase(),
+                        _ => ch,
+                    })
+                    .collect()
+            })
+            .collect();
         let stm = if f[1] == "w" { "b" } else { "w" };
-        let castling: String = if f[2] == "-" { "-".into() } else {
+        let castling: String = if f[2] == "-" {
+            "-".into()
+        } else {
             [('k', 'K'), ('q', 'Q'), ('K', 'k'), ('Q', 'q')]
-                .into_iter().filter(|&(s, _)| f[2].contains(s)).map(|(_, d)| d).collect()
+                .into_iter()
+                .filter(|&(s, _)| f[2].contains(s))
+                .map(|(_, d)| d)
+                .collect()
         };
-        let ep = if f[3] == "-" { "-".into() } else {
-            Square::from_algebraic(f[3]).unwrap().flip_rank().to_string()
+        let ep = if f[3] == "-" {
+            "-".into()
+        } else {
+            Square::from_algebraic(f[3])
+                .unwrap()
+                .flip_rank()
+                .to_string()
         };
-        format!("{} {} {} {} {} {}", ranks.join("/"), stm, castling, ep, f[4], f[5])
+        format!(
+            "{} {} {} {} {} {}",
+            ranks.join("/"),
+            stm,
+            castling,
+            ep,
+            f[4],
+            f[5]
+        )
     }
 
     #[test]
@@ -543,33 +897,119 @@ mod tests {
             "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
             "r1bqk2r/pp1pppbp/2n2np1/8/3NP3/2N1B3/PPP2PPP/R2QKB1R w KQkq - 2 7",
             "4k3/3r4/8/3N4/8/8/2P5/4K3 w - - 0 1",
+            "7k/8/8/3P4/8/3K4/8/8 w - - 0 1",
+            "7k/8/8/8/8/8/8/4K1R1 w - - 0 1",
+            "4k3/2p5/8/2P1B3/8/8/4b3/4K3 w - - 0 1",
         ] {
             assert_eq!(ev(fen), ev(&mirror_fen(fen)), "eval asymmetry on {fen}");
         }
     }
 
     #[test]
+    fn drawish_endgame_scaling_and_insufficient_material() {
+        init_tables();
+        assert!(ev("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1").abs() < 60);
+        assert!(ev("4k3/8/8/8/8/8/4B3/4K3 w - - 0 1").abs() < 60);
+        assert!(ev("4k3/8/8/8/8/3NN3/8/4K3 w - - 0 1").abs() < 150);
+
+        let scaled_ocb = ev("4k3/2p5/8/2P1B3/2P5/8/4b3/4K3 w - - 0 1");
+        let unscaled_ocb = evaluate_with_config(
+            &Board::from_fen("4k3/2p5/8/2P1B3/2P5/8/4b3/4K3 w - - 0 1").unwrap(),
+            &EvalConfig {
+                use_endgame_scaling: false,
+                ..Default::default()
+            },
+        );
+        assert!(scaled_ocb > 0 && scaled_ocb * 2 <= unscaled_ocb + 2);
+    }
+
+    #[test]
+    fn endgame_king_activity_and_mop_up() {
+        init_tables();
+        let active_cfg = EvalConfig {
+            use_eg_king_activity: true,
+            ..Default::default()
+        };
+        let off_cfg = EvalConfig {
+            use_eg_king_activity: false,
+            ..Default::default()
+        };
+        // Friendly king closer to passed pawn must evaluate higher in endgame.
+        let close_king = evaluate_with_config(
+            &Board::from_fen("7k/8/8/3P4/3K4/8/8/8 w - - 0 1").unwrap(),
+            &active_cfg,
+        );
+        let far_king = evaluate_with_config(
+            &Board::from_fen("7k/8/8/3P4/8/8/8/K7 w - - 0 1").unwrap(),
+            &active_cfg,
+        );
+        assert!(close_king > far_king + 10);
+
+        // Mop-up rewards driving bare enemy king to corner and approaching it.
+        let corner_mop = evaluate_with_config(
+            &Board::from_fen("7k/8/5K2/8/8/8/8/6R1 w - - 0 1").unwrap(),
+            &active_cfg,
+        );
+        let corner_no_mop = evaluate_with_config(
+            &Board::from_fen("7k/8/5K2/8/8/8/8/6R1 w - - 0 1").unwrap(),
+            &off_cfg,
+        );
+        assert!(corner_mop > corner_no_mop);
+    }
+
+    #[test]
     fn tapered_game_phase_scoring() {
         init_tables();
         assert_eq!(game_phase(&Board::startpos()), 24);
-        assert_eq!(game_phase(&Board::from_fen("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 1").unwrap()), 0);
+        assert_eq!(
+            game_phase(&Board::from_fen("4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 1").unwrap()),
+            0
+        );
         assert!(ev("7k/8/8/8/4K3/8/8/8 w - - 0 1") > ev("7k/8/8/8/8/8/8/6K1 w - - 0 1"));
     }
 
     #[test]
     fn pawn_structure_and_passed_pawns() {
         init_tables();
-        assert!(ev("4k3/2p2p2/8/8/8/8/2PP4/4K3 w - - 0 1") > ev("4k3/2p2p2/8/8/8/2P5/2P5/4K3 w - - 0 1"));
+        assert!(
+            ev("4k3/2p2p2/8/8/8/8/2PP4/4K3 w - - 0 1")
+                > ev("4k3/2p2p2/8/8/8/2P5/2P5/4K3 w - - 0 1")
+        );
         assert!(ev("4k3/8/8/8/8/8/2PP4/4K3 w - - 0 1") > ev("4k3/8/8/8/8/8/P2P4/4K3 w - - 0 1"));
-        assert!(ev("4k3/2pp4/8/4p3/8/2PP4/8/4K3 w - - 0 1") > ev("4k3/2pp4/8/4p3/2P5/3P4/8/4K3 w - - 0 1"));
+        assert!(
+            ev("4k3/2pp4/8/4p3/8/2PP4/8/4K3 w - - 0 1")
+                > ev("4k3/2pp4/8/4p3/2P5/3P4/8/4K3 w - - 0 1")
+        );
         assert!(ev("4k3/8/3P4/8/8/8/8/4K3 w - - 0 1") > ev("4k3/8/8/8/3P4/8/8/4K3 w - - 0 1"));
+
+        // Connected pawns (phalanx / chain) must score strictly higher than disconnected pawns.
+        let with_conn = evaluate_with_config(
+            &Board::from_fen("4k3/2p2p2/8/8/8/3P4/2P5/4K3 w - - 0 1").unwrap(),
+            &EvalConfig {
+                use_connected_pawns: true,
+                ..Default::default()
+            },
+        );
+        let without_conn = evaluate_with_config(
+            &Board::from_fen("4k3/2p2p2/8/8/8/3P4/2P5/4K3 w - - 0 1").unwrap(),
+            &EvalConfig {
+                use_connected_pawns: false,
+                ..Default::default()
+            },
+        );
+        assert!(with_conn > without_conn);
     }
 
     #[test]
     fn bishop_pair_mobility_and_center_control() {
         init_tables();
-        assert!(ev("4k3/8/8/8/8/8/2BB4/4K3 w - - 0 1") > ev("4k3/8/8/8/8/8/2BN4/4K3 w - - 0 1") + 25);
-        assert!(ev("4k3/8/8/8/3B4/8/PPPPPPPP/4K3 w - - 0 1") > ev("4k3/8/8/8/8/8/PPPPPPPP/B3K3 w - - 0 1"));
+        assert!(
+            ev("4k3/8/8/8/8/8/2BB4/4K3 w - - 0 1") > ev("4k3/8/8/8/8/8/2BN4/4K3 w - - 0 1") + 25
+        );
+        assert!(
+            ev("4k3/8/8/8/3B4/8/PPPPPPPP/4K3 w - - 0 1")
+                > ev("4k3/8/8/8/8/8/PPPPPPPP/B3K3 w - - 0 1")
+        );
         assert!(ev("4k3/8/8/8/3PP3/8/8/4K3 w - - 0 1") > ev("4k3/8/8/8/P6P/8/8/4K3 w - - 0 1"));
     }
 
@@ -580,6 +1020,36 @@ mod tests {
         assert!(ev("4k3/8/8/8/q6r/8/8/6K1 w - - 0 1") > ev("4k3/8/8/8/4q2r/8/8/6K1 w - - 0 1"));
         assert!(ev("4k3/p7/8/8/8/8/P7/3RK3 w - - 0 1") > ev("4k3/3p4/8/8/8/8/3P4/3RK3 w - - 0 1"));
         assert!(ev("4k3/1R6/8/8/8/8/8/4K3 w - - 0 1") > ev("4k3/8/8/8/8/1R6/8/4K3 w - - 0 1"));
-        assert!(ev("4k3/8/8/3N4/2P5/8/8/4K3 w - - 0 1") > ev("4k3/2p5/8/3N4/2P5/8/8/4K3 w - - 0 1"));
+        assert!(
+            ev("4k3/8/8/3N4/2P5/8/8/4K3 w - - 0 1") > ev("4k3/2p5/8/3N4/2P5/8/8/4K3 w - - 0 1")
+        );
+    }
+
+    #[test]
+    fn pawn_table_matches_uncached_eval_exactly() {
+        init_tables();
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "7k/8/8/3P4/3K4/8/8/8 w - - 0 1",
+            "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+        ];
+        let mut table = PawnTable::new();
+        for use_connected in [false, true] {
+            let cfg = EvalConfig {
+                use_connected_pawns: use_connected,
+                ..Default::default()
+            };
+            for fen in fens {
+                let b = Board::from_fen(fen).unwrap();
+                let uncached = evaluate_with_config(&b, &cfg);
+                let first = evaluate_with_cache(&b, &cfg, &mut table);
+                let second = evaluate_with_cache(&b, &cfg, &mut table);
+                assert_eq!(first, uncached, "first probe mismatch on {fen}");
+                assert_eq!(second, uncached, "cache hit mismatch on {fen}");
+            }
+        }
     }
 }

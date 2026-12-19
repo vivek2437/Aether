@@ -9,8 +9,10 @@ use crate::bitboard::init_tables;
 use crate::board::Board;
 use crate::constants::{MATE_SCORE, MATE_THRESHOLD};
 use crate::movegen::parse_uci_move;
-use crate::search::{IterationInfo, SearchLimits, Searcher};
-use crate::transposition::{TranspositionTable, DEFAULT_TT_MB};
+use crate::search::{
+    IterationInfo, SearchLimits, Searcher, DEFAULT_MOVE_OVERHEAD_MS, MAX_MOVE_OVERHEAD_MS,
+};
+use crate::transposition::{TranspositionTable, DEFAULT_TT_MB, MAX_TT_MB};
 
 const ENGINE_NAME: &str = "Aether 0.1.0";
 const ENGINE_AUTHOR: &str = "Aether Contributors";
@@ -44,6 +46,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
     });
     let mut active_worker: Option<JoinHandle<EngineResources>> = None;
     let mut last_go_infinite = false;
+    let mut move_overhead_ms = DEFAULT_MOVE_OVERHEAD_MS;
 
     let mut line = String::new();
     loop {
@@ -71,7 +74,16 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 send_line(&out, &format!("id author {ENGINE_AUTHOR}"));
                 send_line(
                     &out,
-                    &format!("option name Hash type spin default {DEFAULT_TT_MB} min 1 max 4096"),
+                    &format!(
+                        "option name Hash type spin default {DEFAULT_TT_MB} min 1 max {MAX_TT_MB}"
+                    ),
+                );
+                send_line(&out, "option name Clear Hash type button");
+                send_line(
+                    &out,
+                    &format!(
+                        "option name Move Overhead type spin default {DEFAULT_MOVE_OVERHEAD_MS} min 0 max {MAX_MOVE_OVERHEAD_MS}"
+                    ),
                 );
                 send_line(&out, "uciok");
             }
@@ -91,7 +103,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 reclaim_worker(&mut active_worker, &mut resources, &stop_flag, true);
                 let rest: Vec<&str> = tokens.collect();
                 if let Some(res) = resources.as_mut() {
-                    handle_setoption(&rest, &mut res.tt);
+                    handle_setoption(&rest, &mut res.tt, &mut move_overhead_ms);
                 }
             }
             "position" => {
@@ -102,7 +114,8 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
             "go" => {
                 reclaim_worker(&mut active_worker, &mut resources, &stop_flag, true);
                 let rest: Vec<&str> = tokens.collect();
-                let limits = parse_go_limits(&rest);
+                let mut limits = parse_go_limits(&rest);
+                limits.move_overhead_ms = Some(move_overhead_ms);
                 last_go_infinite = limits.infinite;
 
                 if let Some(mut res) = resources.take() {
@@ -127,7 +140,14 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 send_line(&out, board.pretty_print().trim_end());
             }
             "quit" => {
-                reclaim_worker(&mut active_worker, &mut resources, &stop_flag, true);
+                // Stop `go infinite` immediately; allow finite piped searches (`go depth`, etc.)
+                // to emit `info` and `bestmove` cleanly when scripted via stdin.
+                reclaim_worker(
+                    &mut active_worker,
+                    &mut resources,
+                    &stop_flag,
+                    last_go_infinite,
+                );
                 break;
             }
             _ => {
@@ -138,7 +158,12 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
 
     // On EOF (closed stdin pipe), stop infinite searches immediately but allow
     // finite piped searches (e.g. `printf "go depth 5\n" | aether`) to finish.
-    reclaim_worker(&mut active_worker, &mut resources, &stop_flag, last_go_infinite);
+    reclaim_worker(
+        &mut active_worker,
+        &mut resources,
+        &stop_flag,
+        last_go_infinite,
+    );
 }
 
 fn reclaim_worker(
@@ -164,21 +189,36 @@ fn send_line<W: Write>(out: &Arc<Mutex<W>>, msg: &str) {
     }
 }
 
-fn handle_setoption(tokens: &[&str], tt: &mut TranspositionTable) {
-    let name_pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("name"));
-    let value_pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("value"));
-
-    let (Some(np), Some(vp)) = (name_pos, value_pos) else {
+fn handle_setoption(tokens: &[&str], tt: &mut TranspositionTable, move_overhead_ms: &mut u64) {
+    let Some(np) = tokens.iter().position(|t| t.eq_ignore_ascii_case("name")) else {
         return;
     };
-    if vp <= np + 1 || vp + 1 >= tokens.len() {
+    let value_pos = tokens.iter().position(|t| t.eq_ignore_ascii_case("value"));
+    let name_end = value_pos.unwrap_or(tokens.len());
+    if name_end <= np + 1 {
         return;
     }
 
-    let opt_name = tokens[(np + 1)..vp].join(" ");
+    let opt_name = tokens[(np + 1)..name_end].join(" ");
+    if opt_name.eq_ignore_ascii_case("clear hash") {
+        tt.clear();
+        return;
+    }
+
+    let Some(vp) = value_pos else {
+        return;
+    };
+    if vp + 1 >= tokens.len() {
+        return;
+    }
+
     if opt_name.eq_ignore_ascii_case("hash") {
         if let Ok(mb) = tokens[vp + 1].parse::<usize>() {
             tt.resize_mb(mb);
+        }
+    } else if opt_name.eq_ignore_ascii_case("move overhead") {
+        if let Ok(ms) = tokens[vp + 1].parse::<u64>() {
+            *move_overhead_ms = ms.min(MAX_MOVE_OVERHEAD_MS);
         }
     }
 }
@@ -212,7 +252,10 @@ fn apply_position<W: Write>(tokens: &[&str], board: &mut Board, out: &Arc<Mutex<
                 if let Some(mv) = parse_uci_move(&next_board, mv_str) {
                     next_board.make_move(mv);
                 } else {
-                    send_line(out, &format!("info string invalid or illegal move '{mv_str}'"));
+                    send_line(
+                        out,
+                        &format!("info string invalid or illegal move '{mv_str}'"),
+                    );
                     break;
                 }
             }
@@ -319,6 +362,13 @@ pub fn format_info_line(info: &IterationInfo) -> String {
 
     format!(
         "info depth {} seldepth {} score {} nodes {} nps {} time {} hashfull {} pv {}",
-        info.depth, info.seldepth, score_str, info.nodes, info.nps, info.time_ms, info.hashfull, pv_str
+        info.depth,
+        info.seldepth,
+        score_str,
+        info.nodes,
+        info.nps,
+        info.time_ms,
+        info.hashfull,
+        pv_str
     )
 }

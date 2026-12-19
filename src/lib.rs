@@ -4,12 +4,14 @@
 
 pub mod bitboard;
 pub mod board;
-pub mod constants;
 #[path = "move.rs"]
 pub mod chess_move;
+pub mod constants;
+pub mod epd;
 pub mod evaluation;
 pub mod movegen;
 pub mod search;
+pub mod see;
 pub mod transposition;
 pub mod uci;
 pub mod zobrist;

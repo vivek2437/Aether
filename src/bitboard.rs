@@ -25,7 +25,9 @@ pub const FILE_E: Bitboard = Bitboard(FILE_A.0 << 4);
 pub const FILE_F: Bitboard = Bitboard(FILE_A.0 << 5);
 pub const FILE_G: Bitboard = Bitboard(FILE_A.0 << 6);
 pub const FILE_H: Bitboard = Bitboard(FILE_A.0 << 7);
-pub const FILES: [Bitboard; 8] = [FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H];
+pub const FILES: [Bitboard; 8] = [
+    FILE_A, FILE_B, FILE_C, FILE_D, FILE_E, FILE_F, FILE_G, FILE_H,
+];
 
 /// Rank masks (`1` = 0 .. `8` = 7).
 pub const RANK_1: Bitboard = Bitboard(0x0000_0000_0000_00FF);
@@ -36,7 +38,9 @@ pub const RANK_5: Bitboard = Bitboard(RANK_1.0 << 32);
 pub const RANK_6: Bitboard = Bitboard(RANK_1.0 << 40);
 pub const RANK_7: Bitboard = Bitboard(RANK_1.0 << 48);
 pub const RANK_8: Bitboard = Bitboard(RANK_1.0 << 56);
-pub const RANKS: [Bitboard; 8] = [RANK_1, RANK_2, RANK_3, RANK_4, RANK_5, RANK_6, RANK_7, RANK_8];
+pub const RANKS: [Bitboard; 8] = [
+    RANK_1, RANK_2, RANK_3, RANK_4, RANK_5, RANK_6, RANK_7, RANK_8,
+];
 
 pub const NOT_FILE_A: Bitboard = Bitboard(!FILE_A.0);
 pub const NOT_FILE_H: Bitboard = Bitboard(!FILE_H.0);
@@ -52,27 +56,49 @@ impl Bitboard {
     pub const ALL: Bitboard = Bitboard(!0u64);
 
     #[inline]
-    pub const fn from_square(sq: Square) -> Bitboard { Bitboard(1u64 << sq.raw()) }
+    pub const fn from_square(sq: Square) -> Bitboard {
+        Bitboard(1u64 << sq.raw())
+    }
     #[inline]
-    pub const fn raw(self) -> u64 { self.0 }
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
     #[inline]
-    pub const fn is_empty(self) -> bool { self.0 == 0 }
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
     #[inline]
-    pub const fn is_not_empty(self) -> bool { self.0 != 0 }
+    pub const fn is_not_empty(self) -> bool {
+        self.0 != 0
+    }
     #[inline]
-    pub const fn contains(self, sq: Square) -> bool { (self.0 & (1u64 << sq.raw())) != 0 }
+    pub const fn contains(self, sq: Square) -> bool {
+        (self.0 & (1u64 << sq.raw())) != 0
+    }
     #[inline]
-    pub fn set(&mut self, sq: Square) { self.0 |= 1u64 << sq.raw(); }
+    pub fn set(&mut self, sq: Square) {
+        self.0 |= 1u64 << sq.raw();
+    }
     #[inline]
-    pub fn clear(&mut self, sq: Square) { self.0 &= !(1u64 << sq.raw()); }
+    pub fn clear(&mut self, sq: Square) {
+        self.0 &= !(1u64 << sq.raw());
+    }
     #[inline]
-    pub fn toggle(&mut self, sq: Square) { self.0 ^= 1u64 << sq.raw(); }
+    pub fn toggle(&mut self, sq: Square) {
+        self.0 ^= 1u64 << sq.raw();
+    }
     #[inline]
-    pub const fn count(self) -> u32 { self.0.count_ones() }
+    pub const fn count(self) -> u32 {
+        self.0.count_ones()
+    }
 
     #[inline]
     pub const fn lsb(self) -> Option<Square> {
-        if self.0 == 0 { None } else { Some(Square::from_u8_masked(self.0.trailing_zeros() as u8)) }
+        if self.0 == 0 {
+            None
+        } else {
+            Some(Square::from_u8_masked(self.0.trailing_zeros() as u8))
+        }
     }
 
     /// Pops and returns the least-significant set square.
@@ -90,55 +116,115 @@ impl Bitboard {
         }
     }
 
-    #[inline] pub const fn north(self) -> Bitboard { Bitboard(self.0 << 8) }
-    #[inline] pub const fn south(self) -> Bitboard { Bitboard(self.0 >> 8) }
-    #[inline] pub const fn east(self) -> Bitboard { Bitboard((self.0 << 1) & NOT_FILE_A.0) }
-    #[inline] pub const fn west(self) -> Bitboard { Bitboard((self.0 >> 1) & NOT_FILE_H.0) }
-    #[inline] pub const fn north_east(self) -> Bitboard { Bitboard((self.0 << 9) & NOT_FILE_A.0) }
-    #[inline] pub const fn north_west(self) -> Bitboard { Bitboard((self.0 << 7) & NOT_FILE_H.0) }
-    #[inline] pub const fn south_east(self) -> Bitboard { Bitboard((self.0 >> 7) & NOT_FILE_A.0) }
-    #[inline] pub const fn south_west(self) -> Bitboard { Bitboard((self.0 >> 9) & NOT_FILE_H.0) }
-    #[inline] pub const fn file_mask(file: u8) -> Bitboard { FILES[(file & 7) as usize] }
-    #[inline] pub const fn rank_mask(rank: u8) -> Bitboard { RANKS[(rank & 7) as usize] }
+    #[inline]
+    pub const fn north(self) -> Bitboard {
+        Bitboard(self.0 << 8)
+    }
+    #[inline]
+    pub const fn south(self) -> Bitboard {
+        Bitboard(self.0 >> 8)
+    }
+    #[inline]
+    pub const fn east(self) -> Bitboard {
+        Bitboard((self.0 << 1) & NOT_FILE_A.0)
+    }
+    #[inline]
+    pub const fn west(self) -> Bitboard {
+        Bitboard((self.0 >> 1) & NOT_FILE_H.0)
+    }
+    #[inline]
+    pub const fn north_east(self) -> Bitboard {
+        Bitboard((self.0 << 9) & NOT_FILE_A.0)
+    }
+    #[inline]
+    pub const fn north_west(self) -> Bitboard {
+        Bitboard((self.0 << 7) & NOT_FILE_H.0)
+    }
+    #[inline]
+    pub const fn south_east(self) -> Bitboard {
+        Bitboard((self.0 >> 7) & NOT_FILE_A.0)
+    }
+    #[inline]
+    pub const fn south_west(self) -> Bitboard {
+        Bitboard((self.0 >> 9) & NOT_FILE_H.0)
+    }
+    #[inline]
+    pub const fn file_mask(file: u8) -> Bitboard {
+        FILES[(file & 7) as usize]
+    }
+    #[inline]
+    pub const fn rank_mask(rank: u8) -> Bitboard {
+        RANKS[(rank & 7) as usize]
+    }
 }
 
 impl Iterator for Bitboard {
     type Item = Square;
-    #[inline] fn next(&mut self) -> Option<Self::Item> { self.pop_lsb() }
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.pop_lsb()
+    }
 }
 
 impl BitAnd for Bitboard {
     type Output = Bitboard;
-    #[inline] fn bitand(self, rhs: Bitboard) -> Bitboard { Bitboard(self.0 & rhs.0) }
+    #[inline]
+    fn bitand(self, rhs: Bitboard) -> Bitboard {
+        Bitboard(self.0 & rhs.0)
+    }
 }
 impl BitAndAssign for Bitboard {
-    #[inline] fn bitand_assign(&mut self, rhs: Bitboard) { self.0 &= rhs.0; }
+    #[inline]
+    fn bitand_assign(&mut self, rhs: Bitboard) {
+        self.0 &= rhs.0;
+    }
 }
 impl BitOr for Bitboard {
     type Output = Bitboard;
-    #[inline] fn bitor(self, rhs: Bitboard) -> Bitboard { Bitboard(self.0 | rhs.0) }
+    #[inline]
+    fn bitor(self, rhs: Bitboard) -> Bitboard {
+        Bitboard(self.0 | rhs.0)
+    }
 }
 impl BitOrAssign for Bitboard {
-    #[inline] fn bitor_assign(&mut self, rhs: Bitboard) { self.0 |= rhs.0; }
+    #[inline]
+    fn bitor_assign(&mut self, rhs: Bitboard) {
+        self.0 |= rhs.0;
+    }
 }
 impl BitXor for Bitboard {
     type Output = Bitboard;
-    #[inline] fn bitxor(self, rhs: Bitboard) -> Bitboard { Bitboard(self.0 ^ rhs.0) }
+    #[inline]
+    fn bitxor(self, rhs: Bitboard) -> Bitboard {
+        Bitboard(self.0 ^ rhs.0)
+    }
 }
 impl BitXorAssign for Bitboard {
-    #[inline] fn bitxor_assign(&mut self, rhs: Bitboard) { self.0 ^= rhs.0; }
+    #[inline]
+    fn bitxor_assign(&mut self, rhs: Bitboard) {
+        self.0 ^= rhs.0;
+    }
 }
 impl Not for Bitboard {
     type Output = Bitboard;
-    #[inline] fn not(self) -> Bitboard { Bitboard(!self.0) }
+    #[inline]
+    fn not(self) -> Bitboard {
+        Bitboard(!self.0)
+    }
 }
 impl Shl<u32> for Bitboard {
     type Output = Bitboard;
-    #[inline] fn shl(self, rhs: u32) -> Bitboard { Bitboard(self.0 << rhs) }
+    #[inline]
+    fn shl(self, rhs: u32) -> Bitboard {
+        Bitboard(self.0 << rhs)
+    }
 }
 impl Shr<u32> for Bitboard {
     type Output = Bitboard;
-    #[inline] fn shr(self, rhs: u32) -> Bitboard { Bitboard(self.0 >> rhs) }
+    #[inline]
+    fn shr(self, rhs: u32) -> Bitboard {
+        Bitboard(self.0 >> rhs)
+    }
 }
 
 impl fmt::Display for Bitboard {
@@ -179,25 +265,34 @@ pub struct AttackTables {
 static TABLES: OnceLock<AttackTables> = OnceLock::new();
 
 /// Forces initialization of the global attack and magic tables.
-pub fn init_tables() { let _ = tables(); }
+pub fn init_tables() {
+    let _ = tables();
+}
 
 #[inline]
-fn tables() -> &'static AttackTables { TABLES.get_or_init(AttackTables::build) }
+fn tables() -> &'static AttackTables {
+    TABLES.get_or_init(AttackTables::build)
+}
 
 #[inline]
 pub fn pawn_attacks(color: Color, sq: Square) -> Bitboard {
     tables().pawn_attacks[color.index()][sq.index()]
 }
 #[inline]
-pub fn knight_attacks(sq: Square) -> Bitboard { tables().knight_attacks[sq.index()] }
+pub fn knight_attacks(sq: Square) -> Bitboard {
+    tables().knight_attacks[sq.index()]
+}
 #[inline]
-pub fn king_attacks(sq: Square) -> Bitboard { tables().king_attacks[sq.index()] }
+pub fn king_attacks(sq: Square) -> Bitboard {
+    tables().king_attacks[sq.index()]
+}
 
 #[inline]
 pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let t = tables();
     let entry = t.bishop_magics[sq.index()];
-    let idx = entry.offset + (((occ.0 & entry.mask).wrapping_mul(entry.magic)) >> entry.shift) as usize;
+    let idx =
+        entry.offset + (((occ.0 & entry.mask).wrapping_mul(entry.magic)) >> entry.shift) as usize;
     Bitboard(t.bishop_table[idx])
 }
 
@@ -205,7 +300,8 @@ pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
 pub fn rook_attacks(sq: Square, occ: Bitboard) -> Bitboard {
     let t = tables();
     let entry = t.rook_magics[sq.index()];
-    let idx = entry.offset + (((occ.0 & entry.mask).wrapping_mul(entry.magic)) >> entry.shift) as usize;
+    let idx =
+        entry.offset + (((occ.0 & entry.mask).wrapping_mul(entry.magic)) >> entry.shift) as usize;
     Bitboard(t.rook_table[idx])
 }
 
@@ -227,7 +323,9 @@ pub fn line_bb(sq1: Square, sq2: Square) -> Bitboard {
 struct SplitMix64(u64);
 
 impl SplitMix64 {
-    const fn new(seed: u64) -> Self { Self(seed) }
+    const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
 
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -237,7 +335,9 @@ impl SplitMix64 {
         z ^ (z >> 31)
     }
 
-    fn next_sparse(&mut self) -> u64 { self.next_u64() & self.next_u64() & self.next_u64() }
+    fn next_sparse(&mut self) -> u64 {
+        self.next_u64() & self.next_u64() & self.next_u64()
+    }
 }
 
 impl AttackTables {
@@ -245,8 +345,16 @@ impl AttackTables {
         let mut pawn_attacks = [[Bitboard::EMPTY; 64]; 2];
         let mut knight_attacks = [Bitboard::EMPTY; 64];
         let mut king_attacks = [Bitboard::EMPTY; 64];
-        const KNIGHT_DELTAS: [(i8, i8); 8] =
-            [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
+        const KNIGHT_DELTAS: [(i8, i8); 8] = [
+            (1, 2),
+            (2, 1),
+            (2, -1),
+            (1, -2),
+            (-1, -2),
+            (-2, -1),
+            (-2, 1),
+            (-1, 2),
+        ];
 
         for idx in 0..64 {
             let sq = Square::from_u8_masked(idx as u8);
@@ -256,7 +364,9 @@ impl AttackTables {
 
             let mut k = Bitboard::EMPTY;
             for &(df, dr) in &KNIGHT_DELTAS {
-                if let Some(target) = sq.offset(df, dr) { k.set(target); }
+                if let Some(target) = sq.offset(df, dr) {
+                    k.set(target);
+                }
             }
             knight_attacks[idx] = k;
 
@@ -264,7 +374,9 @@ impl AttackTables {
             for df in -1..=1 {
                 for dr in -1..=1 {
                     if df != 0 || dr != 0 {
-                        if let Some(target) = sq.offset(df, dr) { kg.set(target); }
+                        if let Some(target) = sq.offset(df, dr) {
+                            kg.set(target);
+                        }
                     }
                 }
             }
@@ -280,7 +392,9 @@ impl AttackTables {
             let b_rays_1 = bishop_attacks_on_the_fly(s1, Bitboard::EMPTY);
 
             for s2_idx in 0..64 {
-                if s1_idx == s2_idx { continue; }
+                if s1_idx == s2_idx {
+                    continue;
+                }
                 let s2 = Square::from_u8_masked(s2_idx as u8);
                 let bb2 = Bitboard::from_square(s2);
                 if r_rays_1.contains(s2) {
@@ -302,14 +416,26 @@ impl AttackTables {
         let (bishop_magics, bishop_table) = build_slider_magics(&mut rng, false);
 
         Self {
-            pawn_attacks, knight_attacks, king_attacks, between, line,
-            rook_magics, rook_table, bishop_magics, bishop_table,
+            pawn_attacks,
+            knight_attacks,
+            king_attacks,
+            between,
+            line,
+            rook_magics,
+            rook_table,
+            bishop_magics,
+            bishop_table,
         }
     }
 }
 
 fn build_slider_magics(rng: &mut SplitMix64, is_rook: bool) -> ([MagicEntry; 64], Vec<u64>) {
-    let mut entries = [MagicEntry { mask: 0, magic: 0, offset: 0, shift: 64 }; 64];
+    let mut entries = [MagicEntry {
+        mask: 0,
+        magic: 0,
+        offset: 0,
+        shift: 64,
+    }; 64];
     let mut table = Vec::with_capacity(if is_rook { 102_400 } else { 5_248 });
     let mut occupancies = [0u64; 4096];
     let mut attacks = [0u64; 4096];
@@ -319,7 +445,11 @@ fn build_slider_magics(rng: &mut SplitMix64, is_rook: bool) -> ([MagicEntry; 64]
 
     for (sq_idx, entry_slot) in entries.iter_mut().enumerate() {
         let sq = Square::from_u8_masked(sq_idx as u8);
-        let mask = if is_rook { rook_relevant_mask(sq) } else { bishop_relevant_mask(sq) };
+        let mask = if is_rook {
+            rook_relevant_mask(sq)
+        } else {
+            bishop_relevant_mask(sq)
+        };
         let bits = mask.count_ones();
         let shift = 64 - bits;
         let subtable_len = 1usize << bits;
@@ -337,7 +467,9 @@ fn build_slider_magics(rng: &mut SplitMix64, is_rook: bool) -> ([MagicEntry; 64]
             };
             subset_count += 1;
             occ = occ.wrapping_sub(mask) & mask;
-            if occ == 0 { break; }
+            if occ == 0 {
+                break;
+            }
         }
 
         let mut attempts = 0u32;
@@ -365,14 +497,25 @@ fn build_slider_magics(rng: &mut SplitMix64, is_rook: bool) -> ([MagicEntry; 64]
                     break;
                 }
             }
-            if !collision { break candidate; }
+            if !collision {
+                break candidate;
+            }
         };
 
         let offset = table.len();
         for idx in 0..subtable_len {
-            table.push(if epoch[idx] == current_epoch { used[idx] } else { 0 });
+            table.push(if epoch[idx] == current_epoch {
+                used[idx]
+            } else {
+                0
+            });
         }
-        *entry_slot = MagicEntry { mask, magic, offset, shift };
+        *entry_slot = MagicEntry {
+            mask,
+            magic,
+            offset,
+            shift,
+        };
     }
     (entries, table)
 }
@@ -380,10 +523,18 @@ fn build_slider_magics(rng: &mut SplitMix64, is_rook: bool) -> ([MagicEntry; 64]
 fn rook_relevant_mask(sq: Square) -> u64 {
     let (f, r) = (sq.file(), sq.rank());
     let mut mask = 0u64;
-    for nr in (r + 1)..7 { mask |= 1u64 << ((nr << 3) | f); }
-    for nr in 1..r { mask |= 1u64 << ((nr << 3) | f); }
-    for nf in (f + 1)..7 { mask |= 1u64 << ((r << 3) | nf); }
-    for nf in 1..f { mask |= 1u64 << ((r << 3) | nf); }
+    for nr in (r + 1)..7 {
+        mask |= 1u64 << ((nr << 3) | f);
+    }
+    for nr in 1..r {
+        mask |= 1u64 << ((nr << 3) | f);
+    }
+    for nf in (f + 1)..7 {
+        mask |= 1u64 << ((r << 3) | nf);
+    }
+    for nf in 1..f {
+        mask |= 1u64 << ((r << 3) | nf);
+    }
     mask
 }
 
@@ -417,7 +568,9 @@ fn ray_attacks(sq: Square, occ: Bitboard, dirs: &[(i8, i8)]) -> Bitboard {
         while (0..8).contains(&nf) && (0..8).contains(&nr) {
             let target = Square::from_u8_masked(((nr as u8) << 3) | (nf as u8));
             result.set(target);
-            if occ.contains(target) { break; }
+            if occ.contains(target) {
+                break;
+            }
             nf += df;
             nr += dr;
         }

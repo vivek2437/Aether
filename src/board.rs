@@ -8,6 +8,7 @@ use crate::bitboard::{
 };
 use crate::chess_move::Move;
 use crate::constants::{squares, CastlingRights, Color, Piece, PieceType, Square};
+use crate::evaluation::{PHASE_WEIGHTS, PSQT};
 use crate::zobrist::ZOBRIST;
 
 /// Standard starting position FEN.
@@ -43,10 +44,14 @@ struct UndoInfo {
     ep_square: Option<Square>,
     halfmove_clock: u16,
     zobrist_key: u64,
+    pawn_key: u64,
+    psqt_mg: i32,
+    psqt_eg: i32,
+    game_phase: i32,
 }
 
 /// Complete chessboard state using redundant bitboards, a 64-square mailbox,
-/// incremental Zobrist hashing, and irreversible-window history for repetitions.
+/// incremental Zobrist hashing, incremental pawn key / PSQT eval, and irreversible-window history.
 ///
 /// The search owns a single mutable `Board` mutated in-place via `make_move`/`unmake_move`
 /// rather than cloning per ply; the UCI thread clones the root `Board` once per `go`
@@ -63,6 +68,10 @@ pub struct Board {
     halfmove_clock: u16,
     fullmove_number: u32,
     zobrist_key: u64,
+    pawn_key: u64,
+    psqt_mg: i32,
+    psqt_eg: i32,
+    game_phase: i32,
     history: Vec<UndoInfo>,
 }
 
@@ -85,6 +94,10 @@ impl Board {
             halfmove_clock: 0,
             fullmove_number: 1,
             zobrist_key: 0,
+            pawn_key: 0,
+            psqt_mg: 0,
+            psqt_eg: 0,
+            game_phase: 0,
             history: Vec::with_capacity(256),
         }
     }
@@ -113,9 +126,11 @@ impl Board {
         };
         board.castling = parse_castling(fields[2], &board)?;
         board.ep_square = parse_ep_square(fields[3], &board)?;
-        board.halfmove_clock = fields[4].parse::<u16>()
+        board.halfmove_clock = fields[4]
+            .parse::<u16>()
             .map_err(|_| FenError::new(format!("invalid halfmove clock '{}'", fields[4])))?;
-        let fullmove = fields[5].parse::<u32>()
+        let fullmove = fields[5]
+            .parse::<u32>()
             .map_err(|_| FenError::new(format!("invalid fullmove number '{}'", fields[5])))?;
         if fullmove == 0 {
             return Err(FenError::new("fullmove number must be at least 1"));
@@ -131,7 +146,10 @@ impl Board {
     fn parse_piece_placement(&mut self, placement: &str) -> Result<(), FenError> {
         let ranks: Vec<&str> = placement.split('/').collect();
         if ranks.len() != 8 {
-            return Err(FenError::new(format!("expected 8 ranks, found {}", ranks.len())));
+            return Err(FenError::new(format!(
+                "expected 8 ranks, found {}",
+                ranks.len()
+            )));
         }
         for (i, rank_str) in ranks.iter().enumerate() {
             let rank = (7 - i) as u8;
@@ -154,7 +172,10 @@ impl Board {
                     if piece.piece_type() == PieceType::Pawn && (rank == 0 || rank == 7) {
                         return Err(FenError::new("pawns cannot be placed on rank 1 or 8"));
                     }
-                    self.put_piece(Square::from_coords(file, rank).expect("valid coords"), piece);
+                    self.put_piece(
+                        Square::from_coords(file, rank).expect("valid coords"),
+                        piece,
+                    );
                     file += 1;
                     prev_digit = false;
                 } else {
@@ -168,7 +189,9 @@ impl Board {
         let wk = self.pieces(Color::White, PieceType::King).count();
         let bk = self.pieces(Color::Black, PieceType::King).count();
         if wk != 1 || bk != 1 {
-            return Err(FenError::new(format!("expected one king per side (W:{wk}, B:{bk})")));
+            return Err(FenError::new(format!(
+                "expected one king per side (W:{wk}, B:{bk})"
+            )));
         }
         Ok(())
     }
@@ -199,7 +222,11 @@ impl Board {
         }
 
         out.push(' ');
-        out.push(if self.side_to_move == Color::White { 'w' } else { 'b' });
+        out.push(if self.side_to_move == Color::White {
+            'w'
+        } else {
+            'b'
+        });
         out.push(' ');
         out.push_str(&self.castling.to_string());
         out.push(' ');
@@ -207,21 +234,86 @@ impl Board {
             Some(sq) => out.push_str(&sq.to_string()),
             None => out.push('-'),
         }
-        out.push_str(&format!(" {} {}", self.halfmove_clock, self.fullmove_number));
+        out.push_str(&format!(
+            " {} {}",
+            self.halfmove_clock, self.fullmove_number
+        ));
         out
     }
 
-    #[inline] pub const fn pieces(&self, color: Color, piece_type: PieceType) -> Bitboard { self.piece_bb[color.index()][piece_type.index()] }
-    #[inline] pub const fn color_occupancy(&self, color: Color) -> Bitboard { self.color_bb[color.index()] }
-    #[inline] pub const fn all_occupancy(&self) -> Bitboard { self.all_bb }
-    #[inline] pub const fn piece_on(&self, sq: Square) -> Option<Piece> { self.mailbox[sq.index()] }
-    #[inline] pub const fn side_to_move(&self) -> Color { self.side_to_move }
-    #[inline] pub const fn castling_rights(&self) -> CastlingRights { self.castling }
-    #[inline] pub const fn ep_square(&self) -> Option<Square> { self.ep_square }
-    #[inline] pub const fn halfmove_clock(&self) -> u16 { self.halfmove_clock }
-    #[inline] pub const fn fullmove_number(&self) -> u32 { self.fullmove_number }
+    #[inline]
+    pub const fn pieces(&self, color: Color, piece_type: PieceType) -> Bitboard {
+        self.piece_bb[color.index()][piece_type.index()]
+    }
+    #[inline]
+    pub const fn color_occupancy(&self, color: Color) -> Bitboard {
+        self.color_bb[color.index()]
+    }
+    #[inline]
+    pub const fn all_occupancy(&self) -> Bitboard {
+        self.all_bb
+    }
+    #[inline]
+    pub const fn piece_on(&self, sq: Square) -> Option<Piece> {
+        self.mailbox[sq.index()]
+    }
+    #[inline]
+    pub const fn side_to_move(&self) -> Color {
+        self.side_to_move
+    }
+    #[inline]
+    pub const fn castling_rights(&self) -> CastlingRights {
+        self.castling
+    }
+    #[inline]
+    pub const fn ep_square(&self) -> Option<Square> {
+        self.ep_square
+    }
+    #[inline]
+    pub const fn halfmove_clock(&self) -> u16 {
+        self.halfmove_clock
+    }
+    #[inline]
+    pub const fn fullmove_number(&self) -> u32 {
+        self.fullmove_number
+    }
     /// Incrementally maintained 64-bit Zobrist hash of the position.
-    #[inline] pub const fn zobrist_key(&self) -> u64 { self.zobrist_key }
+    #[inline]
+    pub const fn zobrist_key(&self) -> u64 {
+        self.zobrist_key
+    }
+    /// Incrementally maintained 64-bit Zobrist hash of pawns only (for pawn hash table).
+    #[inline]
+    pub const fn pawn_key(&self) -> u64 {
+        self.pawn_key
+    }
+    /// Incrementally maintained White-POV midgame material + PST score.
+    #[inline]
+    pub const fn psqt_mg(&self) -> i32 {
+        self.psqt_mg
+    }
+    /// Incrementally maintained White-POV endgame material + PST score.
+    #[inline]
+    pub const fn psqt_eg(&self) -> i32 {
+        self.psqt_eg
+    }
+    /// Incrementally maintained raw game-phase counter.
+    #[inline]
+    pub const fn raw_game_phase(&self) -> i32 {
+        self.game_phase
+    }
+
+    /// Recomputes the full 64-bit pawn-only Zobrist hash from scratch (used for verification).
+    pub fn compute_pawn_key(&self) -> u64 {
+        let mut key = 0u64;
+        for color in Color::ALL {
+            let piece = Piece::new(color, PieceType::Pawn);
+            for sq in self.pieces(color, PieceType::Pawn) {
+                key ^= ZOBRIST.piece(piece, sq);
+            }
+        }
+        key
+    }
 
     /// Recomputes the full 64-bit Zobrist hash from scratch (used for verification).
     pub fn compute_zobrist_key(&self) -> u64 {
@@ -231,19 +323,28 @@ impl Board {
                 key ^= ZOBRIST.piece(*piece, Square::from_u8_masked(idx as u8));
             }
         }
-        if self.side_to_move == Color::Black { key ^= ZOBRIST.side(); }
+        if self.side_to_move == Color::Black {
+            key ^= ZOBRIST.side();
+        }
         key ^= ZOBRIST.castling(self.castling);
-        if let Some(ep) = self.ep_square { key ^= ZOBRIST.ep_file(ep.file()); }
+        if let Some(ep) = self.ep_square {
+            key ^= ZOBRIST.ep_file(ep.file());
+        }
         key
     }
 
-    #[inline] pub fn king_square(&self, color: Color) -> Square {
-        self.pieces(color, PieceType::King).lsb().expect("board invariant: king exists")
+    #[inline]
+    pub fn king_square(&self, color: Color) -> Square {
+        self.pieces(color, PieceType::King)
+            .lsb()
+            .expect("board invariant: king exists")
     }
-    #[inline] pub fn diag_sliders(&self, color: Color) -> Bitboard {
+    #[inline]
+    pub fn diag_sliders(&self, color: Color) -> Bitboard {
         self.pieces(color, PieceType::Bishop) | self.pieces(color, PieceType::Queen)
     }
-    #[inline] pub fn ortho_sliders(&self, color: Color) -> Bitboard {
+    #[inline]
+    pub fn ortho_sliders(&self, color: Color) -> Bitboard {
         self.pieces(color, PieceType::Rook) | self.pieces(color, PieceType::Queen)
     }
 
@@ -267,13 +368,16 @@ impl Board {
             | (rook_attacks(sq, occ) & ortho)
     }
 
-    #[inline] pub fn is_square_attacked(&self, sq: Square, by_color: Color) -> bool {
+    #[inline]
+    pub fn is_square_attacked(&self, sq: Square, by_color: Color) -> bool {
         self.is_square_attacked_with_occ(sq, by_color, self.all_bb, Bitboard::ALL)
     }
-    #[inline] pub fn is_color_in_check(&self, color: Color) -> bool {
+    #[inline]
+    pub fn is_color_in_check(&self, color: Color) -> bool {
         self.is_square_attacked(self.king_square(color), !color)
     }
-    #[inline] pub fn is_in_check(&self) -> bool {
+    #[inline]
+    pub fn is_in_check(&self) -> bool {
         self.is_color_in_check(self.side_to_move)
     }
 
@@ -285,11 +389,16 @@ impl Board {
         occ: Bitboard,
         active_attackers: Bitboard,
     ) -> bool {
-        (pawn_attacks(!by_color, sq) & self.pieces(by_color, PieceType::Pawn) & active_attackers).is_not_empty()
-            || (knight_attacks(sq) & self.pieces(by_color, PieceType::Knight) & active_attackers).is_not_empty()
-            || (king_attacks(sq) & self.pieces(by_color, PieceType::King) & active_attackers).is_not_empty()
-            || (bishop_attacks(sq, occ) & self.diag_sliders(by_color) & active_attackers).is_not_empty()
-            || (rook_attacks(sq, occ) & self.ortho_sliders(by_color) & active_attackers).is_not_empty()
+        (pawn_attacks(!by_color, sq) & self.pieces(by_color, PieceType::Pawn) & active_attackers)
+            .is_not_empty()
+            || (knight_attacks(sq) & self.pieces(by_color, PieceType::Knight) & active_attackers)
+                .is_not_empty()
+            || (king_attacks(sq) & self.pieces(by_color, PieceType::King) & active_attackers)
+                .is_not_empty()
+            || (bishop_attacks(sq, occ) & self.diag_sliders(by_color) & active_attackers)
+                .is_not_empty()
+            || (rook_attacks(sq, occ) & self.ortho_sliders(by_color) & active_attackers)
+                .is_not_empty()
     }
 
     /// Counts how many times the current Zobrist key appears in the reversible move window.
@@ -298,14 +407,19 @@ impl Board {
         let limit = (self.halfmove_clock as usize).min(self.history.len());
         let mut dist = 2usize;
         while dist <= limit {
-            if self.history[self.history.len() - dist].zobrist_key == self.zobrist_key { count += 1; }
+            if self.history[self.history.len() - dist].zobrist_key == self.zobrist_key {
+                count += 1;
+            }
             dist += 2;
         }
         count
     }
 
     /// Returns `true` if the current position has occurred at least 3 times (threefold repetition).
-    #[inline] pub fn is_threefold_repetition(&self) -> bool { self.repetition_count() >= 3 }
+    #[inline]
+    pub fn is_threefold_repetition(&self) -> bool {
+        self.repetition_count() >= 3
+    }
 
     /// Search repetition check: detects 2-fold inside the search tree (`dist <= ply`)
     /// or 3-fold across prior game history.
@@ -316,7 +430,9 @@ impl Board {
         while dist <= limit {
             if self.history[self.history.len() - dist].zobrist_key == self.zobrist_key {
                 matches += 1;
-                if dist <= ply || matches >= 2 { return true; }
+                if dist <= ply || matches >= 2 {
+                    return true;
+                }
             }
             dist += 2;
         }
@@ -324,7 +440,10 @@ impl Board {
     }
 
     /// Returns `true` when the fifty-move clock has reached 100 halfmoves.
-    #[inline] pub const fn is_fifty_move_draw(&self) -> bool { self.halfmove_clock >= 100 }
+    #[inline]
+    pub const fn is_fifty_move_draw(&self) -> bool {
+        self.halfmove_clock >= 100
+    }
 
     /// Returns `true` for theoretical insufficient mating material:
     /// K vs K, K+minor vs K, and kings with only same-colored bishops.
@@ -335,19 +454,27 @@ impl Board {
             | self.pieces(Color::Black, PieceType::Rook)
             | self.pieces(Color::White, PieceType::Queen)
             | self.pieces(Color::Black, PieceType::Queen);
-        if heavy_or_pawns.is_not_empty() { return false; }
+        if heavy_or_pawns.is_not_empty() {
+            return false;
+        }
 
         let knights = self.pieces(Color::White, PieceType::Knight).count()
             + self.pieces(Color::Black, PieceType::Knight).count();
         let bishops = self.pieces(Color::White, PieceType::Bishop)
             | self.pieces(Color::Black, PieceType::Bishop);
-        if knights + bishops.count() <= 1 { return true; }
-        knights == 0 && ((bishops & DARK_SQUARES).is_empty() || (bishops & LIGHT_SQUARES).is_empty())
+        if knights + bishops.count() <= 1 {
+            return true;
+        }
+        knights == 0
+            && ((bishops & DARK_SQUARES).is_empty() || (bishops & LIGHT_SQUARES).is_empty())
     }
 
     /// Returns `true` if any claimable/automatic draw rule applies (50-move, 3-fold, insufficient material).
-    #[inline] pub fn is_draw(&self) -> bool {
-        self.is_fifty_move_draw() || self.is_threefold_repetition() || self.is_insufficient_material()
+    #[inline]
+    pub fn is_draw(&self) -> bool {
+        self.is_fifty_move_draw()
+            || self.is_threefold_repetition()
+            || self.is_insufficient_material()
     }
 
     #[inline]
@@ -359,7 +486,16 @@ impl Board {
         self.color_bb[c] |= bb;
         self.all_bb |= bb;
         self.mailbox[sq.index()] = Some(piece);
-        self.zobrist_key ^= ZOBRIST.piece(piece, sq);
+        let zk = ZOBRIST.piece(piece, sq);
+        self.zobrist_key ^= zk;
+        if pt == 0 {
+            self.pawn_key ^= zk;
+        }
+        let s = PSQT[c][pt][sq.index()];
+        let sign = if c == 0 { 1 } else { -1 };
+        self.psqt_mg += sign * s.mg;
+        self.psqt_eg += sign * s.eg;
+        self.game_phase += PHASE_WEIGHTS[pt];
     }
 
     #[inline]
@@ -372,7 +508,16 @@ impl Board {
         self.color_bb[c] &= mask;
         self.all_bb &= mask;
         self.mailbox[sq.index()] = None;
-        self.zobrist_key ^= ZOBRIST.piece(piece, sq);
+        let zk = ZOBRIST.piece(piece, sq);
+        self.zobrist_key ^= zk;
+        if pt == 0 {
+            self.pawn_key ^= zk;
+        }
+        let s = PSQT[c][pt][sq.index()];
+        let sign = if c == 0 { 1 } else { -1 };
+        self.psqt_mg -= sign * s.mg;
+        self.psqt_eg -= sign * s.eg;
+        self.game_phase -= PHASE_WEIGHTS[pt];
         Some(piece)
     }
 
@@ -387,7 +532,53 @@ impl Board {
         self.all_bb ^= toggle;
         self.mailbox[from.index()] = None;
         self.mailbox[to.index()] = Some(piece);
-        self.zobrist_key ^= ZOBRIST.piece(piece, from) ^ ZOBRIST.piece(piece, to);
+        let zk = ZOBRIST.piece(piece, from) ^ ZOBRIST.piece(piece, to);
+        self.zobrist_key ^= zk;
+        if pt == 0 {
+            self.pawn_key ^= zk;
+        }
+        let s_from = PSQT[c][pt][from.index()];
+        let s_to = PSQT[c][pt][to.index()];
+        let sign = if c == 0 { 1 } else { -1 };
+        self.psqt_mg += sign * (s_to.mg - s_from.mg);
+        self.psqt_eg += sign * (s_to.eg - s_from.eg);
+    }
+
+    #[inline]
+    fn put_piece_raw(&mut self, sq: Square, piece: Piece) {
+        let bb = Bitboard::from_square(sq);
+        let c = piece.color().index();
+        let pt = piece.piece_type().index();
+        self.piece_bb[c][pt] |= bb;
+        self.color_bb[c] |= bb;
+        self.all_bb |= bb;
+        self.mailbox[sq.index()] = Some(piece);
+    }
+
+    #[inline]
+    fn remove_piece_raw(&mut self, sq: Square) {
+        if let Some(piece) = self.mailbox[sq.index()] {
+            let mask = !Bitboard::from_square(sq);
+            let c = piece.color().index();
+            let pt = piece.piece_type().index();
+            self.piece_bb[c][pt] &= mask;
+            self.color_bb[c] &= mask;
+            self.all_bb &= mask;
+            self.mailbox[sq.index()] = None;
+        }
+    }
+
+    #[inline]
+    fn move_piece_raw(&mut self, from: Square, to: Square) {
+        let piece = self.mailbox[from.index()].expect("move_piece_raw: empty source");
+        let toggle = Bitboard::from_square(from) | Bitboard::from_square(to);
+        let c = piece.color().index();
+        let pt = piece.piece_type().index();
+        self.piece_bb[c][pt] ^= toggle;
+        self.color_bb[c] ^= toggle;
+        self.all_bb ^= toggle;
+        self.mailbox[from.index()] = None;
+        self.mailbox[to.index()] = Some(piece);
     }
 
     #[inline]
@@ -398,7 +589,7 @@ impl Board {
         let r_from = Square::from_coords(rook_file, rank).expect("valid rook sq");
         let r_to = Square::from_coords(target_file, rank).expect("valid rook sq");
         if undo {
-            self.move_piece(r_to, r_from);
+            self.move_piece_raw(r_to, r_from);
         } else {
             self.move_piece(r_from, r_to);
         }
@@ -412,6 +603,10 @@ impl Board {
             ep_square: self.ep_square,
             halfmove_clock: self.halfmove_clock,
             zobrist_key: self.zobrist_key,
+            pawn_key: self.pawn_key,
+            psqt_mg: self.psqt_mg,
+            psqt_eg: self.psqt_eg,
+            game_phase: self.game_phase,
         }
     }
 
@@ -480,26 +675,40 @@ impl Board {
         let undo = self.history.pop().expect("unmake_move on empty history");
         self.side_to_move = !self.side_to_move;
         let us = self.side_to_move;
-        if us == Color::Black { self.fullmove_number -= 1; }
+        if us == Color::Black {
+            self.fullmove_number -= 1;
+        }
         self.castling = undo.castling;
         self.ep_square = undo.ep_square;
         self.halfmove_clock = undo.halfmove_clock;
 
         let (from, to) = (mv.from_sq(), mv.to_sq());
         if mv.is_promotion() {
-            let _ = self.remove_piece(to);
-            self.put_piece(from, Piece::new(us, PieceType::Pawn));
-            if let Some(cap) = undo.captured_piece { self.put_piece(to, cap); }
+            self.remove_piece_raw(to);
+            self.put_piece_raw(from, Piece::new(us, PieceType::Pawn));
+            if let Some(cap) = undo.captured_piece {
+                self.put_piece_raw(to, cap);
+            }
         } else if mv.is_en_passant() {
-            self.move_piece(to, from);
+            self.move_piece_raw(to, from);
             let cap_sq = Square::from_coords(to.file(), from.rank()).expect("valid ep cap sq");
-            if let Some(cap) = undo.captured_piece { self.put_piece(cap_sq, cap); }
+            if let Some(cap) = undo.captured_piece {
+                self.put_piece_raw(cap_sq, cap);
+            }
         } else {
-            if mv.is_castle() { self.move_castle_rook(us, mv.is_kingside_castle(), true); }
-            self.move_piece(to, from);
-            if let Some(cap) = undo.captured_piece { self.put_piece(to, cap); }
+            if mv.is_castle() {
+                self.move_castle_rook(us, mv.is_kingside_castle(), true);
+            }
+            self.move_piece_raw(to, from);
+            if let Some(cap) = undo.captured_piece {
+                self.put_piece_raw(to, cap);
+            }
         }
         self.zobrist_key = undo.zobrist_key;
+        self.pawn_key = undo.pawn_key;
+        self.psqt_mg = undo.psqt_mg;
+        self.psqt_eg = undo.psqt_eg;
+        self.game_phase = undo.game_phase;
     }
 
     /// Passes the turn without moving a piece (for null-move pruning in search).
@@ -517,7 +726,10 @@ impl Board {
 
     /// Reverts a null move made by [`Board::make_null_move`].
     pub fn unmake_null_move(&mut self) {
-        let undo = self.history.pop().expect("unmake_null_move on empty history");
+        let undo = self
+            .history
+            .pop()
+            .expect("unmake_null_move on empty history");
         self.side_to_move = !self.side_to_move;
         self.castling = undo.castling;
         self.ep_square = undo.ep_square;
@@ -532,58 +744,116 @@ impl Board {
             out.push_str(&format!("{} |", rank + 1));
             for file in 0..8 {
                 let sq = Square::from_coords(file, rank).expect("valid coords");
-                out.push_str(&format!(" {} |", self.mailbox[sq.index()].map_or(' ', Piece::to_fen_char)));
+                out.push_str(&format!(
+                    " {} |",
+                    self.mailbox[sq.index()].map_or(' ', Piece::to_fen_char)
+                ));
             }
             out.push_str("\n  +---+---+---+---+---+---+---+---+\n");
         }
-        out.push_str(&format!("    a   b   c   d   e   f   g   h\nFEN: {}\nKey: {:016X}\n", self.to_fen(), self.zobrist_key));
+        out.push_str(&format!(
+            "    a   b   c   d   e   f   g   h\nFEN: {}\nKey: {:016X}\n",
+            self.to_fen(),
+            self.zobrist_key
+        ));
         out
     }
 }
 
 impl fmt::Display for Board {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.pretty_print()) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.pretty_print())
+    }
 }
 
 fn parse_castling(s: &str, board: &Board) -> Result<CastlingRights, FenError> {
-    if s == "-" { return Ok(CastlingRights::NONE); }
+    if s == "-" {
+        return Ok(CastlingRights::NONE);
+    }
     let mut bits = 0u8;
     for ch in s.chars() {
         let flag = match ch {
-            'K' => CastlingRights::WHITE_OO, 'Q' => CastlingRights::WHITE_OOO,
-            'k' => CastlingRights::BLACK_OO, 'q' => CastlingRights::BLACK_OOO,
+            'K' => CastlingRights::WHITE_OO,
+            'Q' => CastlingRights::WHITE_OOO,
+            'k' => CastlingRights::BLACK_OO,
+            'q' => CastlingRights::BLACK_OOO,
             _ => return Err(FenError::new(format!("invalid castling char '{ch}'"))),
         };
-        if (bits & flag) != 0 { return Err(FenError::new(format!("duplicate castling flag '{ch}'"))); }
+        if (bits & flag) != 0 {
+            return Err(FenError::new(format!("duplicate castling flag '{ch}'")));
+        }
         bits |= flag;
     }
     let rights = CastlingRights::from_bits(bits);
     let checks = [
-        (CastlingRights::WHITE_OO, squares::E1, Piece::WhiteKing, squares::H1, Piece::WhiteRook),
-        (CastlingRights::WHITE_OOO, squares::E1, Piece::WhiteKing, squares::A1, Piece::WhiteRook),
-        (CastlingRights::BLACK_OO, squares::E8, Piece::BlackKing, squares::H8, Piece::BlackRook),
-        (CastlingRights::BLACK_OOO, squares::E8, Piece::BlackKing, squares::A8, Piece::BlackRook),
+        (
+            CastlingRights::WHITE_OO,
+            squares::E1,
+            Piece::WhiteKing,
+            squares::H1,
+            Piece::WhiteRook,
+        ),
+        (
+            CastlingRights::WHITE_OOO,
+            squares::E1,
+            Piece::WhiteKing,
+            squares::A1,
+            Piece::WhiteRook,
+        ),
+        (
+            CastlingRights::BLACK_OO,
+            squares::E8,
+            Piece::BlackKing,
+            squares::H8,
+            Piece::BlackRook,
+        ),
+        (
+            CastlingRights::BLACK_OOO,
+            squares::E8,
+            Piece::BlackKing,
+            squares::A8,
+            Piece::BlackRook,
+        ),
     ];
     for (flag, k_sq, k_pc, r_sq, r_pc) in checks {
-        if rights.has(flag) && (board.piece_on(k_sq) != Some(k_pc) || board.piece_on(r_sq) != Some(r_pc)) {
-            return Err(FenError::new("castling right lacks king/rook on home square"));
+        if rights.has(flag)
+            && (board.piece_on(k_sq) != Some(k_pc) || board.piece_on(r_sq) != Some(r_pc))
+        {
+            return Err(FenError::new(
+                "castling right lacks king/rook on home square",
+            ));
         }
     }
     Ok(rights)
 }
 
 fn parse_ep_square(s: &str, board: &Board) -> Result<Option<Square>, FenError> {
-    if s == "-" { return Ok(None); }
-    let sq = Square::from_algebraic(s).ok_or_else(|| FenError::new(format!("invalid en passant square '{s}'")))?;
+    if s == "-" {
+        return Ok(None);
+    }
+    let sq = Square::from_algebraic(s)
+        .ok_or_else(|| FenError::new(format!("invalid en passant square '{s}'")))?;
     let (expected_rank, pawn_offset, expected_pawn) = match board.side_to_move {
         Color::White => (5u8, -1i8, Piece::BlackPawn),
         Color::Black => (2u8, 1i8, Piece::WhitePawn),
     };
-    if sq.rank() != expected_rank { return Err(FenError::new(format!("en passant square '{s}' on wrong rank"))); }
-    if board.piece_on(sq).is_some() { return Err(FenError::new(format!("en passant square '{s}' is occupied"))); }
-    let pushed_pawn_sq = sq.offset(0, pawn_offset).ok_or_else(|| FenError::new("invalid en passant offset"))?;
+    if sq.rank() != expected_rank {
+        return Err(FenError::new(format!(
+            "en passant square '{s}' on wrong rank"
+        )));
+    }
+    if board.piece_on(sq).is_some() {
+        return Err(FenError::new(format!(
+            "en passant square '{s}' is occupied"
+        )));
+    }
+    let pushed_pawn_sq = sq
+        .offset(0, pawn_offset)
+        .ok_or_else(|| FenError::new("invalid en passant offset"))?;
     if board.piece_on(pushed_pawn_sq) != Some(expected_pawn) {
-        return Err(FenError::new(format!("en passant square '{s}' lacks pushed pawn on {pushed_pawn_sq}")));
+        return Err(FenError::new(format!(
+            "en passant square '{s}' lacks pushed pawn on {pushed_pawn_sq}"
+        )));
     }
     Ok(Some(sq))
 }
