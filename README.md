@@ -2,6 +2,8 @@
 
 **Aether** is a complete, UCI-compatible chess engine written from scratch in pure Rust (standard library only, `#![forbid(unsafe_code)]`, zero external crate dependencies).
 
+**Status:** Unrated. Not yet submitted to rating lists (e.g., CCRL).
+
 ---
 
 ## Features
@@ -9,27 +11,30 @@
 - **Board & Move Generation**
   - 64-bit little-endian rank-file bitboards (`A1 = 0 .. H8 = 63`) paired with a 64-square mailbox
   - Fancy magic bitboards initialized deterministically at startup using a fixed-seed SplitMix64 PRNG in `OnceLock`
+  - Incremental PSQT scores, game phase, and pawn-structure Zobrist key updated in `make_move` / `unmake_move`
   - Fully legal move generation (castling rules, pins, double check, promotions, en passant including horizontal/diagonal discovered checks)
   - Validated 6-field FEN parsing and serialization without panicking on malformed input
   - Compact 16-bit `Move` encoding and stack-allocated `MoveList`
 - **Hashing & Draw Rules**
-  - Compile-time deterministic Zobrist hashing updated incrementally in `make_move` / `unmake_move` and `make_null_move`
+  - Compile-time deterministic full and pawn-only Zobrist keys updated incrementally in `make_move` / `unmake_move` and `make_null_move`
   - Threefold repetition within the reversible move window, fifty-move rule, and insufficient material (`K vs K`, `K+minor vs K`, same-colored bishops)
 - **Tapered Evaluation**
-  - 24-phase midgame/endgame interpolation
-  - Piece-square tables, pawn structure (doubled, isolated, backward), rank-scaled passed pawns, bishop pair, safe piece mobility, king safety (pawn shield, open files, multi-attacker danger), center control, rooks on open/semi-open files & 7th rank, knight outposts
+  - `Evaluator` trait boundary (`ClassicalEvaluator`) cleanly separating search from static evaluation
+  - 24-phase midgame/endgame interpolation with a 256 KB `PawnTable` cache
+  - Piece-square tables, pawn structure (doubled, isolated, backward), rank-scaled passed pawns, bishop pair, safe piece mobility, king safety (pawn shield, open files, multi-attacker danger), center control, rooks on open/semi-open files & 7th rank, knight outposts, endgame king activity & mop-up, and drawish-ending scaling (`K+N+N`, opposite-colored bishops, minor pawnless endgames)
   - Verified color-flipped mirror symmetry
 - **Search**
-  - Iterative deepening with Principal Variation Search (PVS) and triangular PV tracking
-  - 4-entry cache-line-bucketed Transposition Table with depth/age replacement, ply-adjusted mate scores, and configurable `Hash` size (1–4096 MB)
-  - Quiescence search (captures, promotions, full check evasions)
-  - Move ordering: TT move, MVV-LVA captures, promotions, 2 killers per ply, and aging history heuristic
-  - Null-move pruning, Late Move Reductions (LMR), aspiration windows, and check extensions
-  - Responsive time control (`movetime`, `wtime/btime/winc/binc/movestogo`, `depth`, `nodes`, `infinite`) with ~2048-node atomic `stop` polling
+  - Iterative deepening with Principal Variation Search (PVS), aspiration windows, mate-distance pruning, in-tree repetition/50-move draws, and triangular PV tracking
+  - 4-entry cache-line-bucketed Transposition Table (`Lemire` indexing) with depth/age replacement, ply-adjusted mate scores, `Hash` (`1..256` MB, default `64` MB), and `Clear Hash`
+  - Quiescence search with stand-pat, delta pruning, `SEE >= 0` capture filtering, depth-0 TT probing, and full check evasions
+  - Static Exchange Evaluation (`SEE`) with sliding-piece x-ray battery discovery and O(1) trivial-capture fast paths
+  - Staged move ordering: TT move, `SEE >= 0` MVV-LVA captures, promotions, 2 killers per ply, countermoves, gravity/aging history heuristic, and `SEE < 0` captures
+  - Null-move pruning (non-pawn zugzwang guard), Reverse Futility Pruning (`improving` aware), Quiet Futility Pruning, Late Move Pruning, logarithmic LMR (`OnceLock` table), check extensions, Internal Iterative Reductions, advancing passed-pawn guards, and Singular Extensions (with isolated excluded-move TT probing)
+  - Responsive time control (`movetime`, `wtime/btime/winc/binc/movestogo`, `depth`, `nodes`, `infinite`, `Move Overhead`) with ~2048-node atomic `stop` polling
 - **UCI Protocol & CLI**
   - Asynchronous search thread so `isready` and `stop` respond without waiting for search completion
-  - `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption name Hash value <MB>`, and debug `d`
-  - Built-in CLI `perft`, `divide`, and deterministic `bench`
+  - `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption name Hash|Clear Hash|Move Overhead`, and debug `d`
+  - Built-in CLI `perft`, `divide`, deterministic 18-position `bench`, and `epd <file> <movetime_ms>` tactical runner
 
 ---
 
@@ -38,29 +43,30 @@
 ```
                          +--------------------+
                          |      main.rs       |
-                         | (uci/bench/perft)  |
+                         | (uci/bench/perft/  |
+                         |        epd)        |
                          +---------+----------+
                                    |
-                         +---------v----------+
-                         |       uci.rs       |
-                         | (stdin/stdout loop |
-                         |  + worker thread)  |
-                         +---------+----------+
-                                   |
-          +------------------------+------------------------+
-          |                                                 |
-+---------v----------+                            +---------v----------+
-|     search.rs      |--------------------------->|  transposition.rs  |
-| (PVS, QS, LMR/NMP, |                            | (4-slot bucket TT, |
-|  killers, history) |                            |  depth/age, mates) |
-+---------+----------+                            +--------------------+
+                         +---------v----------+     +--------------------+
+                         |       uci.rs       |     |       epd.rs       |
+                         | (stdin/stdout loop |     |  (SAN + EPD suite  |
+                         |  + worker thread)  |     |      runner)       |
+                         +---------+----------+     +---------+----------+
+                                   |                          |
+          +------------------------+--------------------------+
+          |                                                   |
++---------v----------+    +--------------------+    +---------v----------+
+|     search.rs      |--->|  transposition.rs  |    |      see.rs        |
+| (PVS, QS, LMR, RFP,|    | (4-slot bucket TT, |<---| (Static Exchange   |
+|  SE, killers/hist) |    |  depth/age, mates) |    |  Eval w/ x-rays)   |
++---------+----------+    +--------------------+    +--------------------+
           |
           +-----------------------+-------------------------+
           |                       |                         |
 +---------v----------+  +---------v----------+    +---------v----------+
 |   evaluation.rs    |  |     movegen.rs     |    |      board.rs      |
-| (tapered MG/EG,    |  | (legal, pseudo,    |--->| (bitboards, FEN,   |
-|  pawns, king, mob) |  |  tactical, perft)  |    |  make/unmake, draw)|
+| (Evaluator trait,  |  | (legal, pseudo,    |--->| (bitboards, FEN,   |
+|  PawnTable, MG/EG) |  |  tactical, perft)  |    |  make/unmake, draw)|
 +--------------------+  +---------+----------+    +----+----+----+-----+
                                   |                    |    |    |
                          +--------v--------------------v+   |    |
@@ -72,7 +78,7 @@
                     |                                            |
           +---------v----------+                       +---------v----------+
           |    bitboard.rs     |                       |     zobrist.rs     |
-          | (u64 ops, magics)  |                       | (const Zobrist keys|
+          | (u64 ops, magics)  |                       | (full + pawn keys) |
           +---------+----------+                       +---------+----------+
                     |                                            |
                     +--------------------+-----------------------+
@@ -101,9 +107,13 @@ Run modes:
 # Interactive UCI mode (default)
 ./target/release/aether
 
-# Deterministic 10-position benchmark (default depth 6)
+# Deterministic 18-position benchmark (default depth 6)
 ./target/release/aether bench
 ./target/release/aether bench 6
+./target/release/aether bench 8
+
+# Tactical EPD suite evaluation
+./target/release/aether epd tests/fixtures/tactical_suite.epd 80
 
 # Perft & perft divide
 ./target/release/aether perft 6
@@ -117,10 +127,23 @@ Run modes:
 
 ### Supported UCI Commands
 
-- `uci` — prints `id name`, `id author`, `Hash` spin option (`1..4096` MB, default `16`), and `uciok`
+- `uci` — prints engine identity and options, then `uciok`:
+  ```text
+  id name Aether 0.1.0
+  id author Aether Contributors
+  option name Hash type spin default 64 min 1 max 256
+  option name Clear Hash type button
+  option name Move Overhead type spin default 30 min 0 max 1000
+  uciok
+  ```
+  - `Hash`: transposition table size in MB (`1..256`, default `64`).
+  - `Clear Hash`: immediately wipes all transposition table entries and resets table generation age.
+  - `Move Overhead`: safety margin in milliseconds (`0..1000`, default `30`) reserved from remaining clock time on each search to cover IPC/thread scheduling latency.
 - `isready` — responds `readyok` immediately (even during `go infinite`)
-- `ucinewgame` — clears transposition table, killers, and history heuristics
-- `setoption name Hash value <MB>` — resizes the transposition table
+- `ucinewgame` — clears transposition table, killers, countermoves, pawn cache, and history heuristics
+- `setoption name Hash value <MB>` — resizes the transposition table (`1..256` MB)
+- `setoption name Clear Hash` — clears the transposition table immediately
+- `setoption name Move Overhead value <ms>` — sets the time-control safety buffer (`0..1000` ms)
 - `position startpos [moves ...]` / `position fen <fen> [moves ...]`
 - `go [depth <n>] [movetime <ms>] [wtime <ms>] [btime <ms>] [winc <ms>] [binc <ms>] [movestogo <n>] [nodes <n>] [infinite]`
 - `stop` — halts the active search thread and emits `bestmove`
@@ -136,9 +159,11 @@ Point any UCI-compatible GUI to the compiled release binary (`target/release/aet
 - **Lucas Chess**: `Tools -> Engines -> External engines -> New` -> browse to `aether`, Alias `Aether`.
 - **Scid / Scid vs. PC**: `Tools -> Analysis Engines -> New` -> Command = path to `aether`, Protocol `UCI`.
 
-### Visual Guide: Bot Testing & Elo Calibration in Cute Chess GUI
+### Visual Guide: Relative Strength Checks in Cute Chess GUI
 
-Use **Cute Chess** alongside Stockfish's calibrated `UCI_Elo` limiter and the bundled [`openings.pgn`](openings.pgn) suite to measure Aether's Elo visually without scripts.
+Use **Cute Chess** alongside Stockfish's `UCI_LimitStrength` option and [`openings.pgn`](openings.pgn) as a **quick check of relative strength against a handicapped Stockfish**.
+
+> **Important:** **Aether is unrated.** `UCI_Elo` is Stockfish's own approximate internal handicap calibration, not a formal rating list—true Elo requires multi-engine gauntlets across a large opening suite or independent testing on lists like CCRL.
 
 ```mermaid
 flowchart TD
@@ -146,12 +171,12 @@ flowchart TD
     B --> C["Add Aether (Command: target/release/aether.exe, uci, Hash: 64)"]
     B --> D["Add Stockfish (Protocol: uci, Threads: 1, Hash: 64)"]
     D --> E["Stockfish Advanced: UCI_LimitStrength = on, UCI_Elo = 1600"]
-    C --> F["3. Tournament > New (Round-robin, 20+ games, openings.pgn, Repeat)"]
+    C --> F["3. Tournament > New (Round-robin, 1 thread, paired openings)"]
     E --> F
-    F --> G["Time Control: Tournament Mode, Moves = 0, Time = 10 Seconds, Inc = 0.10s"]
-    G --> H["4. View > Tournament Results (Read Score % and Elo difference)"]
+    F --> G["Time Control: Tournament Mode, Moves = 0, Time = 5 Minutes, Inc = 10.00s"]
+    G --> H["4. View > Tournament Results (Read Score % and Relative Diff)"]
     H --> I{"Score between 35% and 65%?"}
-    I -- "Yes" --> J["Estimated Elo = Stockfish UCI_Elo + Elo difference"]
+    I -- "Yes" --> J["Shows relative strength at this handicapped SF UCI_Elo (not an official rating)"]
     I -- "Score > 65%" --> K["Raise Stockfish UCI_Elo (+200) and re-test"]
     I -- "Score < 35%" --> L["Lower Stockfish UCI_Elo (-200) and re-test"]
 ```
@@ -163,41 +188,43 @@ flowchart TD
    Working Directory: <path-to-repo>/target/release
    Protocol:          uci
    ```
-   *(Click the **wrench icon -> Advanced** to set `Hash = 64`. For Stockfish, also set `Threads = 1`, check `UCI_LimitStrength`, and set `UCI_Elo = 1600`.)*
+   *(Click the **wrench icon -> Advanced** to set `Hash = 64`. For Stockfish, also set `Threads = 1`, `Hash = 64`, check `UCI_LimitStrength`, and set `UCI_Elo = 1600`.)*
 
 2. **Configure Time Control (`Tournament -> New -> Time Control`):**
    ```text
    Mode:       (o) Tournament       [NOT Infinite!]
    Moves:      0
-   Time:       10.00   [Seconds]    [Change Minutes -> Seconds!]
-   Increment:  0.10 sec
+   Time:       5.00   [Minutes]
+   Increment:  10.00 sec
    ```
 
 3. **Configure Games & Opening Variety (`Tournament -> New`):**
-   - **Tournament type**: `Round-robin`, **Games per encounter**: `20` (or `40`)
-   - **Opening suite**: `openings.pgn` (20 balanced ECO openings), **Repeat openings**: enabled so each engine plays White and Black
+   - **Tournament type**: `Round-robin`, **Games per encounter**: `2` (with **Repeat openings** and **Swap sides** enabled)
+   - **Opening suite**: [`openings.pgn`](openings.pgn) contains 20 balanced openings for quick smoke tests; for serious 100+ game runs, use a larger neutral opening book/suite.
 
-4. **Read Your Live Results (`View -> Tournament Results`):**
-   - Cute Chess computes `Score % = (Wins + 0.5 * Draws) / Games` and **Elo difference** automatically:
-     | Score vs. `SF_1600` | Approx. Elo Difference | Estimated Aether Elo |
-     |---:|---:|---:|
-     | `24%` | `-200` | `~1400` |
-     | `36%` | `-100` | `~1500` |
-     | `50%` | `0` | `~1600` |
-     | `64%` | `+100` | `~1700` |
-     | `76%` | `+200` | `~1800` |
+4. **Read Relative Match Scores (`View -> Tournament Results`):**
+   - Cute Chess reports `Score % = (Wins + 0.5 * Draws) / Games` and the relative score difference against the chosen `UCI_Elo` handicap:
+     | Score vs. Handicapped SF | Relative Difference | Interpretation |
+     |---:|---:|---|
+     | `~24%` | `~ -200` | Substantially weaker than this SF handicap |
+     | `~36%` | `~ -100` | Slightly weaker than this SF handicap |
+     | `~50%` | `~ 0` | Roughly even against this SF handicap |
+     | `~64%` | `~ +100` | Slightly stronger than this SF handicap |
+     | `~76%` | `~ +200` | Substantially stronger than this SF handicap |
    - To end a live human/bot game tab early in Cute Chess, close the game tab (`x` or `File -> Close`).
 
 ### Tournament Testing with `cutechess-cli` / `fastchess`
 
-Example self-play or sparring match using `cutechess-cli`:
+Recommended settings: single thread (`Threads=1`), `Hash=64` MB, `tc=300+10` (5 minutes + 10s increment), paired openings with colors reversed (`-repeat -games 2`). [`openings.pgn`](openings.pgn) works for quick verification; substitute a larger opening suite for serious 100+ game tests.
+
+Example using `cutechess-cli`:
 
 ```bash
 cutechess-cli \
-  -engine name=Aether_1 cmd=./target/release/aether proto=uci option.Hash=64 \
-  -engine name=Opponent cmd=/path/to/opponent proto=uci option.Hash=64 \
-  -each tc=10+0.1 \
-  -games 100 -repeat -recover \
+  -engine name=Aether_0.1.0 cmd=./target/release/aether proto=uci option.Hash=64 \
+  -engine name=Opponent cmd=/path/to/opponent proto=uci option.Hash=64 option.Threads=1 \
+  -each tc=300+10 \
+  -games 2 -rounds 50 -repeat -recover \
   -openings file=openings.pgn format=pgn order=random \
   -pgnout results.pgn
 ```
@@ -206,19 +233,35 @@ Example using `fastchess`:
 
 ```bash
 fastchess \
-  -engine cmd=./target/release/aether name=Aether_1 option.Hash=64 \
-  -engine cmd=/path/to/opponent name=Opponent option.Hash=64 \
-  -each tc=10+0.1 \
+  -engine cmd=./target/release/aether name=Aether_0.1.0 option.Hash=64 \
+  -engine cmd=/path/to/opponent name=Opponent option.Hash=64 option.Threads=1 \
+  -each tc=300+10 \
   -rounds 50 -games 2 -repeat -recover \
-  -openings file=openings.pgn format=pgn order=random
+  -openings file=openings.pgn format=pgn order=random \
+  -pgnout results.pgn
 ```
+
+---
+
+## Match Results (unrated)
+
+Build: Aether 0.1.0 (`TODO: fill commit short-hash`), Windows x86-64, 1 thread, 64 MB hash  
+Opponent: Stockfish `TODO: fill version`, `UCI_LimitStrength=true`, `UCI_Elo=<N>`  
+Time control: `5+10`, paired openings, adjudication: `TODO: fill settings`
+
+| UCI_Elo | Games | W | D | L | Score |
+|---|---|---|---|---|---|
+| TODO | TODO | TODO | TODO | TODO | TODO |
+
+*Early results from small samples; not a rating. PGNs: see release assets. (`TODO: fill after testing` the `v0.1.0` release binary.)*
 
 ---
 
 ## Testing & Benchmarks
 
 ```bash
-# Lint with Clippy
+# Check formatting and lint with Clippy
+cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 
 # Standard test suite (unit tests, move generation, Zobrist/draws, shallow perft, search, UCI)
@@ -226,13 +269,22 @@ cargo test
 
 # Deep reference perft tests (11M - 193M nodes each; marked #[ignore] to keep debug `cargo test` fast)
 cargo test --release --test perft -- --ignored
+
+# 1,000-game short-TC self-play stability stress test (4 concurrent threads)
+cargo test --release --test search stability_1000_short_tc_games -- --ignored --nocapture
+
+# Paired internal A/B self-play match harness
+cargo test --release --test ab_tuning -- --ignored --nocapture
 ```
 
-### Verified Reference Results (Release Build)
+### Verified Reference Results (Windows 11 Laptop, Intel Core i5-11400H, Single Thread)
 
-- **Startpos `perft 6`**: `119,060,324` nodes in `0.972s` (`122,496,875 nps`)
-- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly.
-- **`aether bench 6`**: `661,453` deterministic total nodes in `0.270s` (`2,453,537 nps`).
+All measurements below were run on the `cargo build --release` binary (portable x86-64, no `target-cpu=native`):
+
+- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly (all 6 passed in `2.53s`).
+- **`aether perft 6` (3x runs):** `130,551,220` (`0.912s`), `117,155,031` (`1.016s`), `126,094,666` (`0.944s`) — median **`126,094,666 nps`**.
+- **`aether bench` (default depth 6, 18 positions, 3x runs):** **`137,841`** deterministic total nodes (`88.74%` first-move cutoff, `21.93%` TT hit rate); runs: `2,447,426` (`0.056s`), `2,318,135` (`0.059s`), `1,863,091` (`0.074s`) — median **`2,318,135 nps`**.
+- Full development history and ablation results are logged in [docs/TUNING_LOG.md](docs/TUNING_LOG.md).
 
 ---
 

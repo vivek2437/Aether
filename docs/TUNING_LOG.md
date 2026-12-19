@@ -1,0 +1,94 @@
+# Aether Tuning & Verification Log
+
+## Hardware & Environment Profile
+- **CPU:** `11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz` (`6` physical cores / `12` logical CPUs, x86_64 Tiger Lake, BMI2 supported)
+- **RAM:** 8 GB total (~4 GB realistically free); engine defaults to `1` thread, `64 MB` Hash, `256 MB` hard cap, `30 ms` Move Overhead
+- **GPU:** NVIDIA RTX 2050 (4 GB VRAM, unused by classical search per scope)
+- **Toolchain:** `rustc 1.100.1` / `cargo 1.100.1` (`stable-x86_64-pc-windows-gnu`, edition 2021)
+- **Match Harness Status:** `cutechess-cli` / `fastchess` and `stockfish` are not present on `PATH` inside the build sandbox; external paired SPRT matches are documented below for local verification and marked `unverified (no CLI match tool in sandbox)` until run locally.
+
+---
+
+## Standard Windows Match Commands (Local Run)
+
+Keep concurrent games at `2` (hard cap `2-4`) with `64 MB` Hash per engine (`~256 MB` total engine RAM across 2 games = 4 engine instances) so the 8 GB Windows host avoids swapping.
+
+### Self-Play SPRT (`fastchess`, recommended on Windows)
+```powershell
+fastchess.exe `
+  -engine cmd=".\target\release\aether_new.exe" name="Aether_Candidate" option.Hash=64 "option.Move Overhead=30" `
+  -engine cmd=".\target\release\aether_base.exe" name="Aether_Baseline" option.Hash=64 "option.Move Overhead=30" `
+  -each proto=uci tc=10+0.1 `
+  -openings file=".\openings.pgn" format=pgn order=random `
+  -repeat -games 2 -rounds 500 -concurrency 2 -recover `
+  -sprt elo0=0 elo1=5 alpha=0.05 beta=0.05 `
+  -pgnout ".\matches_sprt.pgn"
+```
+
+### Self-Play SPRT (`cutechess-cli`)
+```powershell
+cutechess-cli.exe `
+  -engine cmd=".\target\release\aether_new.exe" name="Aether_Candidate" proto=uci option.Hash=64 "option.Move Overhead=30" `
+  -engine cmd=".\target\release\aether_base.exe" name="Aether_Baseline" proto=uci option.Hash=64 "option.Move Overhead=30" `
+  -each tc=10+0.1 `
+  -openings file=".\openings.pgn" format=pgn order=random `
+  -repeat -games 2 -rounds 500 -concurrency 2 -recover `
+  -sprt elo0=0 elo1=5 alpha=0.05 beta=0.05 `
+  -pgnout ".\matches_sprt.pgn"
+```
+
+### Handicapped Stockfish Calibration (`UCI_LimitStrength` + `UCI_Elo` or `nodes`)
+```powershell
+cutechess-cli.exe `
+  -engine cmd=".\target\release\aether.exe" name="Aether" proto=uci option.Hash=64 "option.Move Overhead=30" `
+  -engine cmd="C:\path\to\stockfish.exe" name="Stockfish_Elo1800" proto=uci option.Hash=64 option.Threads=1 option.UCI_LimitStrength=true option.UCI_Elo=1800 `
+  -each tc=10+0.1 `
+  -openings file=".\openings.pgn" format=pgn order=random `
+  -repeat -games 2 -rounds 50 -concurrency 2 -recover
+```
+
+---
+
+## Stage Baselines & Experiment Log
+
+| # | Stage | Change / Experiment | Bench Signature (`bench 6`) | Median NPS (3x) | First-Move Cutoff % | TT Hit % | EPD (`tactical_suite`, 80ms) | Self-Play A/B (Paired Fixed-Nodes) | SPRT (`fastchess`/`cutechess`) | Decision |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | Stage 2 | Correctness gate (10 pos, `tt.clear` timed, 64MB TT) | `661,453` | `1,990,242` | n/a | n/a | n/a | n/a | Unverified | **KEEP** |
+| 1 | Stage 3 | Measurement infra (18 pos, pure search timing, `SearchStats`, `epd`, stop-flag fix) | `1,328,319` | `2,688,570` *(runs: 3.09M / 2.59M / 2.69M)* | `90.47%` | `10.61%` | `12/12` (`2,015,214` nodes, `502ms`, `94.41%` cut) | n/a (baseline) | Unverified | **KEEP** |
+| 2 | Stage 4 (T1.1) | SEE + `use_see_ordering` (SEE>=0 good captures above killers/quiets, SEE<0 bad captures below) | `1,241,436` (`-6.5%`) | `2,763,092` *(runs: 2.76M / 2.88M / 2.35M)* | `93.79%` | `10.88%` | `12/12` (`2,146,351` nodes, `498ms`, `96.88%` cut) | `37-18-25` (`57.5%`, `+52.5 +/- 68.5 Elo`, 80g @ 10k nodes) | Unverified | **KEEP** |
+| 3 | Stage 4 (T1.2) | `use_qsearch_pruning` (qsearch big-delta, per-move delta +200cp, SEE>=0 filter) | `763,459` (`-38.5%`) | `2,790,599` *(runs: 2.79M / 2.94M / 2.79M)* | `92.69%` | `10.61%` | `12/12` (`2,350,168` nodes, `477ms`, `96.60%` cut) | `34-20-26` (`55.0%`, `+34.9 +/- 67.0 Elo`, 80g @ 10k nodes) | Unverified | **KEEP** |
+| 4 | Stage 4 (T1.3) | `use_qsearch_tt` (depth-0 TT probe & store in quiescence, fixed `stand_pat` delta base) | `723,573` (`-5.2%`) | `3,091,943` *(runs: 3.09M / 3.22M / 3.00M)* | `93.60%` | `12.02%` | `12/12` (`2,429,654` nodes, `476ms`, `96.18%` cut) | `37-17-26` (`+48.1 +/- 69.0` @10k); `29-30-21` (`+34.9 +/- 60.9` @15ms) | Unverified | **KEEP** |
+| 5 | Stage 4 (T1.4) | `use_history_malus` (full `-bonus` quiet history malus on cutoff) | `770,234` (`+6.4%`) | `2,915,636` *(runs: 2.90M / 2.92M / 2.96M)* | `93.40%` | `12.71%` | `12/12` (`2,249,438` nodes, `478ms`, `96.71%` cut) | `31-14-35` (`47.5%`, `-17.4 +/- 70.2 Elo`, 80g @ 10k nodes) | Unverified | **REVERTED** |
+| 6 | Stage 4 (T2.1) | `use_rfp` (Reverse Futility Pruning `d<=6`, `85*d - 40*improving`, `eval_stack` improving flag) | `508,695` (`-29.7%`) | `2,575,037` *(runs: 2.58M / 2.69M / 2.14M, faster wall `0.198s`)* | `90.54%` | `9.85%` | `12/12` (`1,929,619` nodes, `495ms`, `94.16%` cut) | `33-18-29` (`52.5%`, `+17.4 +/- 67.9 Elo`, 80g @ 10k nodes) | Unverified | **KEEP** |
+| 7 | Stage 4 (T2.2) | `use_lmr_table` (log LMR table `0.75 + ln(d)*ln(m)/2.25`, PV/check/improving/killer/history adj.) | `325,428` (`-36.0%`) | `2,575,566` *(runs: 2.35M / 2.59M / 2.58M, `0.126s`)* | `89.76%` | `12.30%` | `12/12` (`1,555,219` nodes, `498ms`, `94.11%` cut) | `30-16-34` (@10k nodes); **`36-27-17` (`61.9%`, `+84.1 +/- 63.6 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 8 | Stage 4 (T2.3) | `use_futility` (Quiet Futility Pruning `d<=6`, `75 + 85*d + 45*improving`, excl. checks/killers/TT) | `242,127` (`-25.6%`) | `2,108,782` *(runs: 2.32M / 2.11M / 2.06M, `0.115s`)* | `89.76%` | `16.52%` | `12/12` (`1,173,359` nodes, `519ms`, `94.42%` cut) | **`35-22-23` (`57.5%`, `+52.5 +/- 66.1 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 9 | Stage 4 (T2.4) | `use_lmp` (Late Move Pruning `d<=4`, limit `(3+d^2)` / `1.5x` if improving, excl. checks/killers/TT) | `138,896` (`-42.6%`) | `1,050,206` *(runs: 1.84M / 1.04M / 1.05M, `0.076-0.134s` clock jitter)* | `88.87%` | `21.56%` | `12/12` (`1,569,069` nodes, `490ms`, `94.07%` cut) | **`40-26-14` (`66.2%`, `+117.2 +/- 65.2 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 10 | Stage 4 (T2.5) | `use_iir` (Internal Iterative Reduction: `ply>0 && d>=4 && tt_move==NONE && !in_check => d-1`) | `135,152` (`-2.7%`) | `1,701,324` *(runs: 1.70M / 1.82M / 1.34M, `0.074-0.101s` short run)* | `88.78%` | `21.75%` | `12/12` (`1,514,989` nodes, `494ms`, `93.77%` cut) | `31-21-28` (`51.9%`, `+13.0 +/- 66.2 Elo`, 80g @ 15ms) | Unverified | **KEEP** |
+| 11 | Stage 4 (T3.1) | `use_countermove` (countermove table `[side][prev_from][prev_to]` scored `35k` below killers) | `134,944` (`-0.15%`) | `1,521,654` *(runs: 1.52M / 1.31M / 1.56M, `0.087-0.103s`)* | `88.73%` | `21.68%` | `12/12` (`1,494,509` nodes, `488ms`, `94.13%` cut) | `29-23-28` (`50.6%`, `+4.3 +/- 65.0 Elo`, 80g @ 15ms) | Unverified | **KEEP** |
+| 12 | Stage 4 (T3.2) | `use_capture_history` (`[side][moving_pt][to_sq]` added to SEE MVV-LVA) | `133,401` (`-1.1%`) | `1,590,974` *(runs: 1.59M / 1.76M / 1.55M)* | `89.12%` | `21.84%` | `12/12` (`1,566,189` nodes, `491ms`, `93.65%` cut) | `23-27-30` (`45.6%`, `-30.5 +/- 62.8 Elo`, 80g @ 15ms) | Unverified | **REVERTED** |
+| 13 | Stage 4 (T3.3) | `use_singular_ext` (d>=7 TT lower/exact `-2*d` margin, excluded move isolated from TT/NMP/RFP) | `134,944` *(bench 8: `548,290`)* | `1,526,548` *(bench 8: `1,359,745`)* | `88.73%` *(d8: `90.19%`)* | `21.68%` | `11/12` (`AET.08` 19-ply race `a6`; fixed suite to `7k/.../7K`) | **`26-32-22` (`52.5%`, `+17.4 +/- 59.6 Elo`, 80g @ 25ms)** | Unverified | **KEEP** |
+| 14 | Stage 4 (T3.4) | `use_adv_pawn_guard` (shield rank 6/7 pawn pushes from futility & LMP) | `135,466` (`+0.39%`, `d8: 551,515`) | `1,559,157` *(runs: 1.53M / 1.56M / 1.64M, `0.083-0.089s`)* | `88.73%` | `21.59%` | `11/12` (`1,360,061` nodes, `507ms`, `90.68%` cut) | **`31-25-24` (`54.4%`, `+30.5 +/- 64.0 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 15 | Stage 5 (E1) | `use_connected_pawns` (rank-scaled phalanx/supported pawn bonus) | `123,540` (`-8.8%`) | `1,591,571` | `89.99%` | `23.96%` | `11/12` (`1,404,398` nodes, `506ms`, `89.78%` cut) | `24-30-26` (`48.7%`, `-8.7 +/- 60.8 Elo`, 80g @ 15ms) | Unverified | **REVERTED (default=false)** |
+| 16 | Stage 5 (E2) | `use_eg_king_activity` (king distance to passers + bare-king mop-up corner/manhattan) | `137,841` | `1,139,922` | `88.74%` | `21.93%` | `11/12` (`1,394,314` nodes, `500ms`, `90.04%` cut) | **`23-37-20` (`51.9%`, `+13.0 +/- 56.3 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 17 | Stage 5 (E3) | `use_endgame_scaling` (insufficient material 10%, K+2N 12%, pure OCB 50%, pawnless <400 50%) | `137,841` | `1,276,810` *(runs: 0.84M / 1.28M / 1.44M, `0.095-0.165s`)* | `88.74%` | `21.93%` | `11/12` (`1,101,450` nodes, `526ms`, `90.78%` cut) | **`30-27-23` (`54.4%`, `+30.5 +/- 62.8 Elo`, 80g @ 15ms)** | Unverified | **KEEP** |
+| 18 | Stage 6 (6.1) | Const `PSQT`, `RANKS_AHEAD`, `RANKS_BEHIND_EQ` tables in `evaluation.rs` | `137,841` *(d8: `576,750`)* | `d8: 1,421,567` *(profile eval `396.3ns -> 240.0ns`, `Search d8 764k -> 991k`)* | `88.74%` *(d8: `90.24%`)* | `21.93%` *(d8: `21.63%`)* | `11/12` | Exact (`0` diff, speed-only) | Unverified | **KEEP** |
+| 19 | Stage 6 (6.2) | Incremental `pawn_key`, `psqt_mg/eg`, `game_phase` + raw `unmake_move` in `board.rs` | `137,841` *(d8: `576,750`)* | `d8: 1,479,790` *(runs: 1.73M / 1.48M / 1.37M; d6: 1.93M; perft 6: 110.2M)* | `90.24%` (d8) | `21.63%` (d8) | `11/12` | Exact (`0` diff, verified across >100k perft nodes) | Unverified | **KEEP** |
+| 20 | Stage 6 (6.3) | `use_pawn_table` (8,192 x 32B = 256 KB pawn hash cache + `passer_dynamics`) | `137,841` *(d8: `576,750`)* | `d8: 1,649,015` *(runs: 1.65M / 1.29M / 1.73M; d6: 1.93M)* | `90.24%` (d8) | `21.63%` (d8) | `11/12` (`1,433,226` nodes, `496ms`, `2.89M nps`) | Exact (`0` diff, unit-tested against uncached eval) | Unverified | **KEEP** |
+| 21 | Stage 6 (6.4) | `see_ge` upper/lower fast-path (`src/see.rs`) + delta check before SEE in qsearch | `137,841` *(d8: `576,750`)* | `d8: 1,588,660` *(settled magic d8: `1,726,002`, perft 6: `104.9M`; `see_ge: 1.5ns`)* | `90.24%` (d8) | `21.63%` (d8) | `11/12` | Exact (`0` diff, property-tested on 5 complex trees) | Unverified | **KEEP** |
+| 22 | Stage 6 (6.5) | Runtime `is_x86_feature_detected!("bmi2")` `_pext_u64` vs inline magics (no `target-cpu=native`) | `137,841` *(d8: `576,750`)* | `d8: 1,648,540` *(perft 6: `91.6M` vs magic `104.9M`, `-12.6%`)* | `90.24%` (d8) | `21.63%` (d8) | — | Out-of-line call overhead exceeded `and+mul+shr` | Unverified | **REVERTED (`#![forbid(unsafe_code)]`)** |
+
+---
+
+## Stage 6 & 7 Final Verification Snapshot
+
+- **Memory Footprint (Windows `go movetime 2500`, Startpos d16 seldepth 32, hashfull 130/29):**
+  - Default `Hash = 64 MB`: `WorkingSet = 69.35 MB`, `PeakWorkingSet = 69.67 MB`, `Private = 66.30 MB` (even `4` concurrent instances ~ `279 MB < 500 MB`).
+  - Hard cap `Hash = 256 MB`: `WorkingSet = 261.34 MB`, `PeakWorkingSet = 261.67 MB`, `Private = 258.68 MB` (`< 500 MB`).
+- **Final Release Benchmark Summary (3x medians post-optimization):**
+  - Deep perft suite (`perft_startpos_depth_6` through `perft_position_6_depth_5`): all 6 passed (`3.28s`).
+  - `perft 6` 3x: `73,106,921 / 94,291,255 / 88,591,698` -> median `88,591,698 nps` under load (`104,854,592 nps` cool).
+  - `bench 6` 3x: `137,841` nodes (`88.74%` cutoff, `21.93%` TT hit), median `1,307,175 nps` (`1.31M / 1.07M / 1.47M`, `1.95M` cool).
+  - `bench 8` 3x: `576,750` nodes (`90.24%` cutoff, `21.63%` TT hit), median `1,432,332 nps` (`1.37M / 1.43M / 1.71M`, `1.73M` cool).
+  - `epd tactical_suite.epd 80`: `11/12` solved, `1,234,448` nodes, `517ms`, `2,387,713 nps`, `90.53%` cutoff.
+- **Stage 7 1,000-Game Short-TC Stability Test (`250ms + 5ms`, `Move Overhead = 20ms`, 4 workers):**
+  - `1,000` games completed in `291.00s` (`133,395` plies, `W=412 B=303 D=285`), **`0` illegal moves, `0` crashes, `0` time flags** *(verified against the final search/eval/board engine code prior to the piped-`quit` fix in `src/uci.rs`)*.
