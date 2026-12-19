@@ -70,9 +70,21 @@ fn uci_handshake_options_malformed_and_concurrent_stop() {
     proc.send("uci");
     let uci_lines = proc.read_until("uciok");
     assert!(uci_lines.iter().any(|l| l.starts_with("id name Aether")));
-    assert!(uci_lines.iter().any(|l| l.contains("option name Hash")));
+    assert!(uci_lines
+        .iter()
+        .any(|l| l == "option name Hash type spin default 64 min 1 max 256"));
+    assert!(uci_lines
+        .iter()
+        .any(|l| l == "option name Clear Hash type button"));
+    assert!(uci_lines
+        .iter()
+        .any(|l| l == "option name Move Overhead type spin default 30 min 0 max 1000"));
 
     proc.send("setoption name Hash value 8");
+    proc.send("setoption name Clear Hash");
+    proc.send("setoption name Move Overhead value 25");
+    proc.send("setoption name Move Overhead value invalid");
+    proc.send("setoption name Hash");
     proc.send("setoption name UnknownOption value abc");
     proc.send("unknown_command foo bar");
     proc.send("position fen bad fen string");
@@ -80,6 +92,25 @@ fn uci_handshake_options_malformed_and_concurrent_stop() {
     proc.send("isready");
     let ready = proc.read_until("readyok");
     assert_eq!(ready.last().map(String::as_str), Some("readyok"));
+
+    // Verify `position fen <fen> moves ...` applies promotion and capture cleanly.
+    proc.send(
+        "position fen rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8 moves d7c8q d8c8",
+    );
+    proc.send("d");
+    let diag_lines = proc.read_until("Key:");
+    assert!(
+        !diag_lines
+            .iter()
+            .any(|l| l.contains("invalid or illegal move")),
+        "legal moves after fen must apply cleanly: {diag_lines:?}"
+    );
+    assert!(
+        diag_lines
+            .iter()
+            .any(|l| l.starts_with("FEN: ") && l.contains(" w KQ - 0 9")),
+        "expected side-to-move w, castling KQ, move 9 in FEN: {diag_lines:?}"
+    );
 
     // Start infinite search, verify `isready` responds immediately while searching, then `stop`.
     proc.send("ucinewgame");
@@ -162,13 +193,13 @@ fn uci_engine_plays_complete_legal_game_against_itself() {
         eng.send("go depth 3");
         let lines = eng.read_until("bestmove");
         let best_line = lines.last().unwrap();
-        let mv_str = best_line
-            .split_whitespace()
-            .nth(1)
-            .expect("bestmove <mv>");
+        let mv_str = best_line.split_whitespace().nth(1).expect("bestmove <mv>");
 
         let mv = parse_uci_move(&board, mv_str).unwrap_or_else(|| {
-            panic!("illegal UCI move '{mv_str}' at ply {ply} on FEN {}", board.to_fen())
+            panic!(
+                "illegal UCI move '{mv_str}' at ply {ply} on FEN {}",
+                board.to_fen()
+            )
         });
         board.make_move(mv);
         moves_uci.push(mv_str.to_string());
@@ -203,8 +234,13 @@ fn cli_bench_deterministic_and_perft_works() {
     let s2 = String::from_utf8_lossy(&out2.stdout);
     let nodes_line_1 = s1.lines().find(|l| l.starts_with("Total nodes:")).unwrap();
     let nodes_line_2 = s2.lines().find(|l| l.starts_with("Total nodes:")).unwrap();
-    assert_eq!(nodes_line_1, nodes_line_2, "bench node count must be deterministic");
+    assert_eq!(
+        nodes_line_1, nodes_line_2,
+        "bench node count must be deterministic"
+    );
     assert!(s1.contains("Nodes/sec:"));
+    assert!(s1.contains("First-move cutoff:"));
+    assert!(s1.contains("TT hit rate:"));
 
     let perft_out = Command::new(exe)
         .args(["perft", "3"])
@@ -212,4 +248,47 @@ fn cli_bench_deterministic_and_perft_works() {
         .expect("run perft 3");
     assert!(perft_out.status.success());
     assert!(String::from_utf8_lossy(&perft_out.stdout).contains("8902 nodes"));
+
+    let epd_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tactical_suite.epd"
+    );
+    let epd_out = Command::new(exe)
+        .args(["epd", epd_path, "120"])
+        .output()
+        .expect("run epd suite");
+    assert!(epd_out.status.success());
+    let epd_stdout = String::from_utf8_lossy(&epd_out.stdout);
+    assert!(epd_stdout.contains("EPD solved:"));
+    assert!(epd_stdout.contains("/12"));
+}
+
+#[test]
+fn uci_piped_finite_go_then_quit_completes_search() {
+    let exe = env!("CARGO_BIN_EXE_aether");
+    let mut child = Command::new(exe)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn aether");
+    {
+        let stdin = child.stdin.as_mut().expect("piped stdin");
+        writeln!(
+            stdin,
+            "uci\nisready\nsetoption name Hash value 64\nsetoption name Move Overhead value 50\nposition startpos\ngo depth 6\nquit"
+        )
+        .expect("write piped uci commands");
+        stdin.flush().expect("flush");
+    }
+    let output = child.wait_with_output().expect("wait child");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("id name Aether 0.1.0"));
+    assert!(stdout.contains("info depth 6 "));
+    let best = stdout
+        .lines()
+        .find(|l| l.starts_with("bestmove "))
+        .expect("missing bestmove line");
+    assert_ne!(best, "bestmove 0000");
+    assert_ne!(best, "bestmove a2a3");
 }

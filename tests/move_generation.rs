@@ -141,7 +141,9 @@ fn en_passant_horizontal_discovered_check_and_check_evasion() {
 fn promotions_all_four_pieces_quiet_and_capture() {
     let fen = "3n3k/4P3/8/8/8/8/8/4K3 w - - 0 1";
     let moves = uci_moves(fen);
-    for promo in ["e7e8q", "e7e8r", "e7e8b", "e7e8n", "e7d8q", "e7d8r", "e7d8b", "e7d8n"] {
+    for promo in [
+        "e7e8q", "e7e8r", "e7e8b", "e7e8n", "e7d8q", "e7d8r", "e7d8b", "e7d8n",
+    ] {
         assert!(moves.contains(&promo.to_string()), "missing {promo}");
     }
 
@@ -204,6 +206,12 @@ fn verify_zobrist_tree(board: &mut aether::Board, depth: u32, visited: &mut u64)
         "Zobrist mismatch at FEN {}",
         board.to_fen()
     );
+    assert_eq!(
+        board.pawn_key(),
+        board.compute_pawn_key(),
+        "Pawn key mismatch at FEN {}",
+        board.to_fen()
+    );
     *visited += 1;
     if depth == 0 {
         return;
@@ -212,10 +220,38 @@ fn verify_zobrist_tree(board: &mut aether::Board, depth: u32, visited: &mut u64)
     generate_legal(board, &mut moves);
     for &mv in &moves {
         let before = board.zobrist_key();
+        let before_pawn = board.pawn_key();
+        let before_mg = board.psqt_mg();
+        let before_eg = board.psqt_eg();
+        let before_phase = board.raw_game_phase();
         board.make_move(mv);
         verify_zobrist_tree(board, depth - 1, visited);
         board.unmake_move(mv);
-        assert_eq!(board.zobrist_key(), before, "Zobrist not restored after unmake");
+        assert_eq!(
+            board.zobrist_key(),
+            before,
+            "Zobrist not restored after unmake"
+        );
+        assert_eq!(
+            board.pawn_key(),
+            before_pawn,
+            "Pawn key not restored after unmake"
+        );
+        assert_eq!(
+            board.psqt_mg(),
+            before_mg,
+            "psqt_mg not restored after unmake"
+        );
+        assert_eq!(
+            board.psqt_eg(),
+            before_eg,
+            "psqt_eg not restored after unmake"
+        );
+        assert_eq!(
+            board.raw_game_phase(),
+            before_phase,
+            "game_phase not restored after unmake"
+        );
     }
 }
 
@@ -223,11 +259,23 @@ fn verify_zobrist_tree(board: &mut aether::Board, depth: u32, visited: &mut u64)
 fn zobrist_incremental_matches_recomputed_across_perft_trees() {
     init_tables();
     let cases = [
-        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3),
-        ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 3),
+        (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            3,
+        ),
+        (
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            3,
+        ),
         ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 4),
-        ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 3),
-        ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 3),
+        (
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            3,
+        ),
+        (
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            3,
+        ),
     ];
     let mut total_checked = 0u64;
     for (fen, depth) in cases {
@@ -240,11 +288,15 @@ fn zobrist_incremental_matches_recomputed_across_perft_trees() {
     let mut ep_board =
         Board::from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1").unwrap();
     let k0 = ep_board.zobrist_key();
+    let pk0 = ep_board.pawn_key();
     ep_board.make_null_move();
     assert_eq!(ep_board.zobrist_key(), ep_board.compute_zobrist_key());
+    assert_eq!(ep_board.pawn_key(), ep_board.compute_pawn_key());
     assert_ne!(ep_board.zobrist_key(), k0);
+    assert_eq!(ep_board.pawn_key(), pk0);
     ep_board.unmake_null_move();
     assert_eq!(ep_board.zobrist_key(), k0);
+    assert_eq!(ep_board.pawn_key(), pk0);
 }
 
 #[test]
@@ -318,30 +370,36 @@ fn fifty_move_rule_draw_and_reset() {
 fn insufficient_material_rules() {
     init_tables();
     let draws = [
-        "4k3/8/8/8/8/8/8/4K3 w - - 0 1",          // K vs K
-        "4k3/8/8/8/8/8/8/4K1N1 w - - 0 1",        // K+N vs K
-        "4k3/8/8/8/8/8/8/4K1B1 w - - 0 1",        // K+B vs K
-        "4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1",      // K+B vs K+B same dark squares (c1 & f8)
-        "2b1k3/8/8/8/8/8/8/4KB2 w - - 0 1",      // K+B vs K+B same light squares (f1 & c8)
-        "4k3/8/8/8/8/8/8/2B1K1B1 w - - 0 1",      // K+BB same color vs K (c1 & g1)
+        "4k3/8/8/8/8/8/8/4K3 w - - 0 1",     // K vs K
+        "4k3/8/8/8/8/8/8/4K1N1 w - - 0 1",   // K+N vs K
+        "4k3/8/8/8/8/8/8/4K1B1 w - - 0 1",   // K+B vs K
+        "4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1",  // K+B vs K+B same dark squares (c1 & f8)
+        "2b1k3/8/8/8/8/8/8/4KB2 w - - 0 1",  // K+B vs K+B same light squares (f1 & c8)
+        "4k3/8/8/8/8/8/8/2B1K1B1 w - - 0 1", // K+BB same color vs K (c1 & g1)
     ];
     for fen in draws {
         let board = Board::from_fen(fen).unwrap();
-        assert!(board.is_insufficient_material(), "expected insufficient material for {fen}");
+        assert!(
+            board.is_insufficient_material(),
+            "expected insufficient material for {fen}"
+        );
         assert!(board.is_draw());
     }
 
     let sufficient = [
-        "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",        // K+P vs K
-        "4k3/8/8/8/8/8/8/4K2R w - - 0 1",         // K+R vs K
-        "4k3/8/8/8/8/8/8/3QK3 w - - 0 1",         // K+Q vs K
-        "4k1b1/8/8/8/8/8/8/2B1K3 w - - 0 1",      // K+B vs K+B opposite colors (c1 dark, g8 light)
-        "4k1n1/8/8/8/8/8/8/4K1N1 w - - 0 1",      // K+N vs K+N
-        "4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1",      // K+NN vs K
-        "4k3/8/8/8/8/8/8/2B1K1N1 w - - 0 1",      // K+B+N vs K
+        "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",   // K+P vs K
+        "4k3/8/8/8/8/8/8/4K2R w - - 0 1",    // K+R vs K
+        "4k3/8/8/8/8/8/8/3QK3 w - - 0 1",    // K+Q vs K
+        "4k1b1/8/8/8/8/8/8/2B1K3 w - - 0 1", // K+B vs K+B opposite colors (c1 dark, g8 light)
+        "4k1n1/8/8/8/8/8/8/4K1N1 w - - 0 1", // K+N vs K+N
+        "4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1", // K+NN vs K
+        "4k3/8/8/8/8/8/8/2B1K1N1 w - - 0 1", // K+B+N vs K
     ];
     for fen in sufficient {
         let board = Board::from_fen(fen).unwrap();
-        assert!(!board.is_insufficient_material(), "did NOT expect insufficient material for {fen}");
+        assert!(
+            !board.is_insufficient_material(),
+            "did NOT expect insufficient material for {fen}"
+        );
     }
 }

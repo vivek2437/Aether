@@ -1,8 +1,9 @@
 //! Phase 4 search tests: mate-in-1/2/3, tactics, stalemate/repetition avoidance,
 //! TT vs non-TT equivalence, incremental node-reduction benchmarks, and self-play.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use aether::bitboard::init_tables;
 use aether::board::Board;
@@ -210,7 +211,10 @@ fn finds_mate_in_1_2_and_3() {
     // 100% forced Mate in 3!
     let mate_in_3 = "2r1r2k/3q1ppp/8/8/8/4Q3/4RPPP/4R1K1 w - - 0 1";
     let (mv3, score3, _) = search_position(mate_in_3, 6, SearchFeatures::default());
-    assert_eq!(mv3, "e3e8", "expected 1. Qxe8+ mate in 3, got {mv3} (score {score3})");
+    assert_eq!(
+        mv3, "e3e8",
+        "expected 1. Qxe8+ mate in 3, got {mv3} (score {score3})"
+    );
     assert!(score3 > MATE_THRESHOLD, "expected mate score, got {score3}");
 }
 
@@ -251,8 +255,16 @@ fn avoids_threefold_repetition_when_ahead() {
         ..Default::default()
     };
     let res = searcher.search(&mut board, &mut tt, &limits, |_| {});
-    assert_ne!(res.best_move.to_uci(), "c2b2", "must avoid immediate threefold draw when winning");
-    assert!(res.score > 800, "should find winning score instead of draw, got {}", res.score);
+    assert_ne!(
+        res.best_move.to_uci(),
+        "c2b2",
+        "must avoid immediate threefold draw when winning"
+    );
+    assert!(
+        res.score > 800,
+        "should find winning score instead of draw, got {}",
+        res.score
+    );
 }
 
 #[test]
@@ -266,14 +278,9 @@ fn tt_and_non_tt_agree_at_fixed_depth() {
     ];
 
     let no_tt = SearchFeatures {
-        use_tt: false,
         use_quiescence: true,
         use_ordering: true,
-        use_pvs: false,
-        use_null_move: false,
-        use_lmr: false,
-        use_aspiration: false,
-        use_check_ext: false,
+        ..SearchFeatures::baseline()
     };
     let with_tt = SearchFeatures {
         use_tt: true,
@@ -336,8 +343,14 @@ fn incremental_search_techniques_reduce_nodes() {
     let f_full = SearchFeatures::default();
 
     let (_, _, n_base) = search_position(test_fen, 4, f_baseline);
-    let (_, _, n_ord_d4) =
-        search_position(test_fen, 4, SearchFeatures { use_ordering: true, ..f_baseline });
+    let (_, _, n_ord_d4) = search_position(
+        test_fen,
+        4,
+        SearchFeatures {
+            use_ordering: true,
+            ..f_baseline
+        },
+    );
     let (_, _, n_q_ord) = search_position(test_fen, depth, f_ordering);
     let (_, _, n_tt) = search_position(test_fen, depth, f_tt);
     let (_, _, n_pvs) = search_position(test_fen, depth, f_pvs);
@@ -353,12 +366,27 @@ fn incremental_search_techniques_reduce_nodes() {
          Incremental d6: PVS={n_pvs_d6} -> +NMP={n_nmp_d6} -> +LMR={n_lmr_d6} -> +Asp={n_asp_d6} -> +CheckExt={n_full_d6}"
     );
 
-    assert!(n_ord_d4 < n_base, "ordering must reduce nodes: {n_ord_d4} < {n_base}");
+    assert!(
+        n_ord_d4 < n_base,
+        "ordering must reduce nodes: {n_ord_d4} < {n_base}"
+    );
     assert!(n_tt < n_q_ord, "TT must reduce nodes: {n_tt} < {n_q_ord}");
-    assert!(n_pvs <= n_tt, "PVS must not increase nodes: {n_pvs} <= {n_tt}");
-    assert!(n_nmp_d6 < n_pvs_d6, "NMP must reduce nodes: {n_nmp_d6} < {n_pvs_d6}");
-    assert!(n_lmr_d6 < n_nmp_d6, "LMR must reduce nodes: {n_lmr_d6} < {n_nmp_d6}");
-    assert!(n_full_d6 <= n_nmp_d6, "full search must remain well below NMP-only: {n_full_d6}");
+    assert!(
+        n_pvs <= n_tt,
+        "PVS must not increase nodes: {n_pvs} <= {n_tt}"
+    );
+    assert!(
+        n_nmp_d6 < n_pvs_d6,
+        "NMP must reduce nodes: {n_nmp_d6} < {n_pvs_d6}"
+    );
+    assert!(
+        n_lmr_d6 < n_nmp_d6,
+        "LMR must reduce nodes: {n_lmr_d6} < {n_nmp_d6}"
+    );
+    assert!(
+        n_full_d6 <= n_nmp_d6,
+        "full search must remain well below NMP-only: {n_full_d6}"
+    );
 }
 
 #[test]
@@ -409,4 +437,155 @@ fn self_play_smoke_and_stop_limits() {
         |_| {},
     );
     assert!(is_move_legal(&b2, res_stopped.best_move));
+}
+
+#[test]
+#[ignore = "1000-game short-TC stability test (run in release mode with --ignored --nocapture)"]
+fn stability_1000_short_tc_games() {
+    init_tables();
+
+    // Deterministic LCG to produce 500 varied 4-ply legal openings (x2 colors = 1,000 games).
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next_rand = || -> usize {
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (rng >> 32) as usize
+    };
+
+    let mut openings = Vec::with_capacity(1000);
+    let mut legal = aether::MoveList::new();
+    while openings.len() < 1000 {
+        let mut b = Board::startpos();
+        let mut ok = true;
+        for _ in 0..4 {
+            aether::movegen::generate_legal(&b, &mut legal);
+            if legal.is_empty() {
+                ok = false;
+                break;
+            }
+            let idx = next_rand() % legal.len();
+            b.make_move(legal[idx]);
+        }
+        if ok && game_status(&b) == GameStatus::Ongoing && !b.is_draw() {
+            openings.push(b);
+        }
+    }
+
+    let games_done = AtomicU64::new(0);
+    let white_wins = AtomicU64::new(0);
+    let black_wins = AtomicU64::new(0);
+    let draws = AtomicU64::new(0);
+    let total_plies = AtomicU64::new(0);
+
+    let start = Instant::now();
+    let worker_count = 4usize;
+    std::thread::scope(|s| {
+        for wid in 0..worker_count {
+            let chunk: Vec<Board> = openings
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| idx % worker_count == wid)
+                .map(|(_, b)| b.clone())
+                .collect();
+            let games_done = &games_done;
+            let white_wins = &white_wins;
+            let black_wins = &black_wins;
+            let draws = &draws;
+            let total_plies = &total_plies;
+
+            s.spawn(move || {
+                let stop_w = Arc::new(AtomicBool::new(false));
+                let stop_b = Arc::new(AtomicBool::new(false));
+                let mut eng_w = Searcher::new(stop_w);
+                let mut eng_b = Searcher::new(stop_b);
+                let mut tt_w = TranspositionTable::new_mb(8);
+                let mut tt_b = TranspositionTable::new_mb(8);
+
+                for opening in chunk {
+                    let mut board = opening;
+                    eng_w.clear();
+                    eng_b.clear();
+                    tt_w.clear();
+                    tt_b.clear();
+
+                    let mut clocks_ms = [250i64, 250i64];
+                    let inc_ms = 5i64;
+                    let mut plies = 0u64;
+
+                    loop {
+                        match game_status(&board) {
+                            GameStatus::Checkmate => {
+                                if board.side_to_move() == aether::Color::Black {
+                                    white_wins.fetch_add(1, Ordering::Relaxed);
+                                } else {
+                                    black_wins.fetch_add(1, Ordering::Relaxed);
+                                }
+                                break;
+                            }
+                            GameStatus::Stalemate => {
+                                draws.fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
+                            GameStatus::Ongoing => {
+                                if board.is_draw() || plies >= 300 {
+                                    draws.fetch_add(1, Ordering::Relaxed);
+                                    break;
+                                }
+                            }
+                        }
+
+                        let side_idx = board.side_to_move().index();
+                        let limits = SearchLimits {
+                            wtime_ms: Some(clocks_ms[0] as u64),
+                            btime_ms: Some(clocks_ms[1] as u64),
+                            winc_ms: Some(inc_ms as u64),
+                            binc_ms: Some(inc_ms as u64),
+                            move_overhead_ms: Some(20),
+                            ..Default::default()
+                        };
+                        let move_t0 = Instant::now();
+                        let res = if side_idx == 0 {
+                            eng_w.search(&mut board, &mut tt_w, &limits, |_| {})
+                        } else {
+                            eng_b.search(&mut board, &mut tt_b, &limits, |_| {})
+                        };
+                        let spent = move_t0.elapsed().as_millis() as i64;
+                        clocks_ms[side_idx] -= spent;
+                        assert!(
+                            clocks_ms[side_idx] > 0,
+                            "clock flag: side={side_idx} remaining={}ms spent={spent}ms fen={}",
+                            clocks_ms[side_idx],
+                            board.to_fen()
+                        );
+                        clocks_ms[side_idx] += inc_ms;
+
+                        assert!(
+                            is_move_legal(&board, res.best_move),
+                            "illegal move {} on {}",
+                            res.best_move,
+                            board.to_fen()
+                        );
+                        board.make_move(res.best_move);
+                        plies += 1;
+                    }
+
+                    total_plies.fetch_add(plies, Ordering::Relaxed);
+                    games_done.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    });
+
+    let total_games = games_done.load(Ordering::Relaxed);
+    let ww = white_wins.load(Ordering::Relaxed);
+    let bw = black_wins.load(Ordering::Relaxed);
+    let dw = draws.load(Ordering::Relaxed);
+    let plies = total_plies.load(Ordering::Relaxed);
+    let elapsed = start.elapsed().as_secs_f64();
+    println!(
+        "Stability 1000 games: {total_games} finished in {elapsed:.2}s | W={ww} B={bw} D={dw} | plies={plies} | illegal=0 crashes=0 flags=0"
+    );
+    assert_eq!(total_games, 1000);
+    assert_eq!(ww + bw + dw, 1000);
 }

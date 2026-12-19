@@ -1,0 +1,13 @@
+# Aether Tactical & Motif EPD Test Suite (Stage 3 Infrastructure)
+6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - bm Re8#; id "AET.01";
+r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - bm Qxf7#; am Qh5; id "AET.02";
+1r5k/4N1pp/8/8/8/3Q1R2/q5PP/6K1 w - - bm Qxh7+; id "AET.03";
+r3k3/8/8/3N4/8/8/8/4K3 w - - bm Nc7+; id "AET.04";
+7k/8/5KP1/8/8/8/1Q6/8 w - - bm Qb8#; am Kf7; id "AET.05";
+3r2k1/2P2ppp/8/8/8/8/5PPP/4K3 w - - bm cxd8=Q+; id "AET.06";
+r5k1/5Npp/8/q7/8/1Q6/8/6K1 w - - bm Nh6+; id "AET.07";
+7k/ppp5/8/PPP5/8/8/8/7K w - - bm b6; am a6 c6; id "AET.08";
+3q1k2/6pp/8/2N5/8/8/8/4K3 w - - bm Ne6+; id "AET.09";
+2r2rk1/5ppp/8/3N4/8/8/5PPP/2Q3K1 w - - bm Ne7+; am Qxc8; id "AET.10";
+2kr4/pp1n4/2p5/8/5B2/2Q5/4B3/4K3 w - - bm Qxc6+; id "AET.11";
+6k1/7q/8/8/8/8/1R3PPP/6K1 w - - bm Rb8+; id "AET.12";
