@@ -92,3 +92,18 @@ cutechess-cli.exe `
   - `epd tactical_suite.epd 80`: `11/12` solved, `1,234,448` nodes, `517ms`, `2,387,713 nps`, `90.53%` cutoff.
 - **Stage 7 1,000-Game Short-TC Stability Test (`250ms + 5ms`, `Move Overhead = 20ms`, 4 workers):**
   - `1,000` games completed in `291.00s` (`133,395` plies, `W=412 B=303 D=285`), **`0` illegal moves, `0` crashes, `0` time flags** *(verified against the final search/eval/board engine code prior to the piped-`quit` fix in `src/uci.rs`)*.
+
+---
+
+## Release Match Log
+
+### 2026-12-20/21 — Aether v0.1.0 vs. Handicapped Stockfish 19 (`UCI_Elo=2300`) — no code changes
+
+- **Version / Commit:** Aether `0.1.0`, commit `d47f953` (`v0.1.0` release binary, `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, portable x86-64)
+- **Opponent:** Stockfish 19 (`stockfish-windows-x86-64-universal`), `UCI_LimitStrength=true`, `UCI_Elo=2300`, `Threads=1`, `Hash=64` MB
+- **Settings:** Cute Chess GUI, `300+10` (`5+10`), pondering off, no adjudication, `2` concurrent games, `openings.pgn` (20 balanced paired openings cycled sequentially across 25 rounds), Intel Core i5-11400H, Windows 11, `1` thread, `Hash=64` MB (`Move Overhead=30` ms default)
+- **Result:** `50` games, **`+44 =3 -3`** (**`91.0%`**); by color: `+22 =2 -1` as White (`92.0%`), `+22 =1 -2` as Black (`90.0%`)
+- **Forfeit / Termination Breakdown:**
+  - `8` games ended by time forfeit (`6` by Stockfish: Games 11, 12, 27, 28, 35, 36; `2` by Aether: Games 34, 37), all within games `11..37` in concurrent pairs coinciding with laptop sleep (`0` forfeits in games `38..50`).
+  - Excluding forfeits: **`+38 =3 -1` in `42` games (`94.0%`)** (`38` checkmate wins, `1` checkmate loss in Game 24 as Black at ply `197`, `2` stalemate draws delivered by Aether in Games 39 and 50, `1` threefold-repetition draw in Game 21).
+- **Notes / Status:** Relative strength check against a handicapped Stockfish only (not an Elo rating). Attached to `v0.1.0` release as `aether-0.1.0-vs-sf2300-50games.pgn` (`no code changes`).

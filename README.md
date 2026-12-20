@@ -245,15 +245,23 @@ fastchess \
 
 ## Match Results (unrated)
 
-Build: Aether 0.1.0 (`TODO: fill commit short-hash`), Windows x86-64, 1 thread, 64 MB hash  
-Opponent: Stockfish `TODO: fill version`, `UCI_LimitStrength=true`, `UCI_Elo=<N>`  
-Time control: `5+10`, paired openings, adjudication: `TODO: fill settings`
+Build: Aether 0.1.0 (commit `d47f953`), Windows x86-64, Intel i5-11400H, 1 thread, 64 MB hash  
+Opponent: Stockfish 19 (`stockfish-windows-x86-64-universal`), `UCI_LimitStrength=true`, `UCI_Elo=2300`, 1 thread, 64 MB hash  
+Conditions: `5+10` (`300+10`), pondering off, no adjudication, 2 concurrent games, [`openings.pgn`](openings.pgn) (20 balanced openings, paired and cycled sequentially across 25 rounds)
 
 | UCI_Elo | Games | W | D | L | Score |
 |---|---|---|---|---|---|
-| TODO | TODO | TODO | TODO | TODO | TODO |
+| 2300 | 50 | 44 | 3 | 3 | 91.0% |
 
-*Early results from small samples; not a rating. PGNs: see release assets. (`TODO: fill after testing` the `v0.1.0` release binary.)*
+- Color split: `+22 =2 -1` as White (`92.0%`), `+22 =1 -2` as Black (`90.0%`). Checkmate results on the board: `38` wins for Aether, `1` loss (Game 24, as Black at ply 197).
+- Eight games ended by time forfeit (6 by Stockfish: Games 11, 12, 27, 28, 35, 36; 2 by Aether: Games 34, 37), all in games 11 to 37 in concurrent pairs likely caused by the test laptop sleeping. No forfeits occurred in games 38 to 50. Excluding them: `+38 =3 -1` in 42 games (`94.0%`).
+- Relative strength only, against a handicapped Stockfish. Not a rating.
+- Full PGN: attached to the `v0.1.0` release as `aether-0.1.0-vs-sf2300-50games.pgn`.
+
+### Known issues / follow-ups
+
+- **Two time forfeits by Aether (Games 34 and 37):** Both coincided with laptop sleep during concurrent games; to be re-tested with power/sleep settings fixed.
+- **Endgame conversion cases to review:** Two stalemate draws delivered by Aether (Game 39 at ply 179; Game 50 at ply 118) and one threefold-repetition draw (Game 21 at ply 130).
 
 ---
 
