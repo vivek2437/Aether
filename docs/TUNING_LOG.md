@@ -107,3 +107,15 @@ cutechess-cli.exe `
   - `8` games ended by time forfeit (`6` by Stockfish: Games 11, 12, 27, 28, 35, 36; `2` by Aether: Games 34, 37), all within games `11..37` in concurrent pairs coinciding with laptop sleep (`0` forfeits in games `38..50`).
   - Excluding forfeits: **`+38 =3 -1` in `42` games (`94.0%`)** (`38` checkmate wins, `1` checkmate loss in Game 24 as Black at ply `197`, `2` stalemate draws delivered by Aether in Games 39 and 50, `1` threefold-repetition draw in Game 21).
 - **Notes / Status:** Relative strength check against a handicapped Stockfish only (not an Elo rating). Attached to `v0.1.0` release as `aether-0.1.0-vs-sf2300-50games.pgn` (`no code changes`).
+
+### 2026-12-21 — Aether v0.1.0 Anchor Gauntlet (`K2 v.0.99`, `Lux 5.0`, `Stockfish 19 UCI_Elo=2650`) — no code changes
+
+- **Version / Commit:** Aether `0.1.0`, commit `d47f953` (`v0.1.0` release binary, `SHA-256: 9ca2f67ab74b35709ecfeadf31e851cb1e55cfbba5cfa3926b2edd989997c40c`), `Hash=64` MB, `1` thread
+- **Conditions:** Cute Chess `1.5.1`, `120+0.1`, `concurrency=4`, pondering off, no adjudication, `0` `{book}` plies (startpos, `20` ECO opening names / `39` unique 8-ply starts), Windows 11, Intel i5-11400H, 8 GB RAM (`no code changes`)
+- **Results (Aether POV, `60` games, `0` forfeits/crashes):**
+  - vs. `K2 v.0.99` (32-bit x86, `Hash=64`, `Randomness=true`, supplied CCRL 40/15 `2713 +/-11`): **`+12 =2 -6`** (`20` games, **`65.0%`**)
+  - vs. `Lux 5.0` (`an` in PGN, 64-bit x64, `Threads=1`, `Hash=64`, supplied CCRL 40/15 `2814 +/-16`): **`+3 =5 -12`** (`20` games, **`27.5%`**)
+  - vs. `Stockfish 19` (`Threads=1`, `Hash=64`, `Move Overhead=30`, `UCI_LimitStrength=true`, `UCI_Elo=2650`): **`+12 =2 -6`** (`20` games, **`65.0%`**)
+  - **Overall:** **`+27 =9 -24`** (**`52.5%`**; White `+12 =4 -14`, Black `+15 =5 -10`; median depth `15` over `4,785` moves)
+- **Anchored Estimate (`40` anchor games, excluding Stockfish):** Combined MLE **`2737`** (`2736.84`), 4,000-replicate stratified bootstrap 95% interval **`2644`–`2826`** (`2634`–`2826` with seed `42`); single anchors split **`2821`** (`K2 v.0.99`) vs. **`2646`** (`Lux 5.0`). Rough personal estimate only, not a CCRL rating.
+- **Asset & Retention Note:** Gauntlet PGN copied for release upload as `dist/aether-0.1.0-anchor-gauntlet-120p0.1-60games.pgn` (`SHA-256: E6362497E0719C2FA4BCD20162B07662D6CB9CEE826A211B4E5CA9D4DEED4017`). Earlier runs whose PGNs were not kept for the release (including prior unattached local runs) are excluded from the verified release results table and rating estimate (`no code changes`).

@@ -2,7 +2,7 @@
 
 **Aether** is a complete, UCI-compatible chess engine written from scratch in pure Rust (standard library only, `#![forbid(unsafe_code)]`, zero external crate dependencies).
 
-**Status:** Unrated. Not yet submitted to rating lists (e.g., CCRL).
+**Status:** Unrated. Not yet submitted to rating lists. Match results below are relative to other engines, not a rating.
 
 ---
 
@@ -245,23 +245,51 @@ fastchess \
 
 ## Match Results (unrated)
 
-Build: Aether 0.1.0 (commit `d47f953`), Windows x86-64, Intel i5-11400H, 1 thread, 64 MB hash  
-Opponent: Stockfish 19 (`stockfish-windows-x86-64-universal`), `UCI_LimitStrength=true`, `UCI_Elo=2300`, 1 thread, 64 MB hash  
-Conditions: `5+10` (`300+10`), pondering off, no adjudication, 2 concurrent games, [`openings.pgn`](openings.pgn) (20 balanced openings, paired and cycled sequentially across 25 rounds)
+- **Build & Hardware:** `Aether 0.1.0` (`target/release/aether.exe`, commit `d47f953` / `v0.1.0` release binary, `SHA-256: 9ca2f67ab74b35709ecfeadf31e851cb1e55cfbba5cfa3926b2edd989997c40c`), single-threaded, `Hash=64` MB (`Move Overhead=30` ms default), Windows 11, Intel Core i5-11400H, 8 GB RAM (plugged in, High Performance power plan).
+- **Runner & Settings:** **Cute Chess `1.5.1`**, time control `120+0.1` (`2` minutes + `0.1`s increment), `60` games (`20` per opponent, paired alternating White/Black), `Hash=64` MB per engine, `1` thread per engine, pondering off, no adjudication, no engine opening books, `concurrency=4` (confirmed from `cutechess.ini` and game timestamps). No opening suite was loaded (`0` `{book}` plies; engines started from the initial position each game, yielding `20` distinct ECO `[Opening]` labels and `39` distinct first-8-ply lines).
+- **Opponents:** `K2 0.99` (`k2_099.exe`, `id name K2 v.0.99`, 32-bit x86, `Hash=64`, `Randomness=true`), `Lux 5.0` (`an.exe` / `an` in PGN, `id name Lux 5.0`, 64-bit x64, `Threads=1`, `Hash=64`), and `Stockfish 19` (`stockfish-windows-x86-64-universal.exe`, `Threads=1`, `Hash=64`, `Move Overhead=30`, `UCI_LimitStrength=true`, `UCI_Elo=2650`).
 
-| UCI_Elo | Games | W | D | L | Score |
-|---|---|---|---|---|---|
-| 2300 | 50 | 44 | 3 | 3 | 91.0% |
+| Opponent | Rating reference | Games | W | D | L | Score |
+|---|---|---:|---:|---:|---:|---:|
+| `K2 v.0.99` | CCRL 40/15: `2713` (as supplied) | 20 | 12 | 2 | 6 | 65.0% |
+| `Lux 5.0` (`an` in PGN) | CCRL 40/15: `2814` (as supplied) | 20 | 3 | 5 | 12 | 27.5% |
+| `Stockfish 19` | not a rating (`UCI_LimitStrength`, `UCI_Elo 2650`) | 20 | 12 | 2 | 6 | 65.0% |
+| **Overall** | — | **60** | **27** | **9** | **24** | **52.5%** |
 
-- Color split: `+22 =2 -1` as White (`92.0%`), `+22 =1 -2` as Black (`90.0%`). Checkmate results on the board: `38` wins for Aether, `1` loss (Game 24, as Black at ply 197).
-- Eight games ended by time forfeit (6 by Stockfish: Games 11, 12, 27, 28, 35, 36; 2 by Aether: Games 34, 37), all in games 11 to 37 in concurrent pairs likely caused by the test laptop sleeping. No forfeits occurred in games 38 to 50. Excluding them: `+38 =3 -1` in 42 games (`94.0%`).
-- Relative strength only, against a handicapped Stockfish. Not a rating.
-- Full PGN: attached to the `v0.1.0` release as `aether-0.1.0-vs-sf2300-50games.pgn`.
+- **Match breakdown (`aether_gauntlet.pgn`):** `+12 =4 -14` as White (`46.7%`), `+15 =5 -10` as Black (`58.3%`); `51` checkmates (`22` White mates, `29` Black mates), `6` threefold-repetition draws, `2` insufficient-material draws, `1` fifty-move-rule draw, `0` stalemates, **`0` forfeits or crashes**. Aether's median search depth was **`15`** across `4,785` searched moves (`min = 1`, `max = 127`).
+- **Release PGN asset:** To be attached to `v0.1.0` as `aether-0.1.0-anchor-gauntlet-120p0.1-60games.pgn` (`SHA-256: E6362497E0719C2FA4BCD20162B07662D6CB9CEE826A211B4E5CA9D4DEED4017`).
+- **Earlier runs (PGNs not retained on release, not independently verifiable):** Excluded from the table and rating estimate above (e.g., an earlier reported 50-game run against Stockfish 19 at `UCI_Elo=2300` at `300+10`, reported as `+44 =3 -3` / `91.0%` with 8 time forfeits — kept out of verified release metrics).
+
+### Anchored Estimate (Author's Own Estimate, Not a CCRL Rating)
+
+- Solving for `R` where the expected score `sum of 1 / (1 + 10^((R_opp - R)/400))` equals `18.5` over the `40` games against the two supplied anchors (`K2 v.0.99 = 2713` where Aether scored `13.0/20`, and `Lux 5.0 = 2814` where Aether scored `5.5/20`; `Stockfish 19` with `UCI_LimitStrength` is excluded and never treated as an anchor) gives **`2737`** (`2736.84`).
+- **Single-anchor split:** `K2 v.0.99` alone gives **`2821`** (`2820.54`), while `Lux 5.0` alone gives **`2646`** (`2645.60`) — a `175`-point spread between the two anchors.
+- **Bootstrap 95% interval (`4,000` stratified resamples with replacement):** **`2644` to `2826`** (`2643.94`–`2826.23` under fixed seeds `0`, `1`, `12345`, `2026`; `2634`–`2826` under seed `42`).
+- **Caveats:** This is a rough personal estimate, **not** a CCRL rating. Each anchor sample is only `20` games; the time control (`120+0.1`), hardware, `concurrency=4`, and unbooked startpos openings (`0` book plies) differ from CCRL 40/15 conditions; `K2 v.0.99` is 32-bit x86 while `Lux 5.0` is 64-bit x64; and supplied anchor uncertainties (`+/-11` and `+/-16`) are not propagated into the bootstrap bounds.
 
 ### Known issues / follow-ups
 
-- **Two time forfeits by Aether (Games 34 and 37):** Both coincided with laptop sleep during concurrent games; to be re-tested with power/sleep settings fixed.
-- **Endgame conversion cases to review:** Two stalemate draws delivered by Aether (Game 39 at ply 179; Game 50 at ply 118) and one threefold-repetition draw (Game 21 at ply 130).
+- **High-eval draws and losses to inspect (endgame conversion & tactical drops where Aether's peak search score exceeded `+2.8`):**
+  - *Draws:* **Game 10** (`+3.79/14` at ply `148` vs `K2 v.0.99`, 50-move rule at ply `363`), **Game 13** (`+3.98/17` at ply `113` vs `Lux 5.0`, 3-fold repetition at ply `142`), **Game 17** (`+4.31/11` at ply `179` vs `Stockfish 19`, insufficient material at ply `379`).
+  - *Losses:* **Game 1** (`+2.88/14` at ply `71` vs `Lux 5.0`, mated at ply `120`), **Game 5** (`+2.86/18` at ply `29` vs `Stockfish 19`, mated at ply `164`), **Game 32** (`+3.03/14` at ply `58` vs `Lux 5.0`, mated at ply `135`), **Game 56** (`+2.93/13` at ply `68` vs `Lux 5.0`, mated at ply `135`). *(Games 6 and 53 vs `Stockfish 19` also peaked at `+2.81/13` and `+2.88/15` before losing.)*
+- **Opening variety & suite size:** The 60-game gauntlet ran with `0` book plies (`20` distinct ECO `[Opening]` names, `39` distinct first-8-ply lines; most repeated line `1. e4 c5 2. Nc3 Nc6 3. Nf3 e5 4. Bc4 Be7` appeared `6` times, and all `10` White games vs `Lux 5.0` opened `1. e4 d5`). The bundled [`openings.pgn`](openings.pgn) has only `20` lines — future gauntlets should use a much larger neutral opening suite.
+
+### Reproducing the Gauntlet via `cutechess-cli`
+
+The recorded run used the Cute Chess `1.5.1` GUI (`concurrency=4`, without an opening suite). For reproducible CLI gauntlets at `120+0.1`, use a larger external opening suite with `-openings ... -repeat` (verified valid in `cutechess-cli 1.5.1 --help`):
+
+```bash
+cutechess-cli \
+  -tournament gauntlet -concurrency 2 -recover \
+  -engine name=Aether_0.1.0 cmd=./target/release/aether.exe proto=uci option.Hash=64 \
+  -engine name=K2_0.99 cmd=/path/to/k2_099.exe proto=uci option.Hash=64 \
+  -engine name=Lux_5.0 cmd=/path/to/an.exe proto=uci option.Threads=1 option.Hash=64 \
+  -engine name=Stockfish_19 cmd=/path/to/stockfish.exe proto=uci option.Threads=1 option.Hash=64 option.UCI_LimitStrength=true option.UCI_Elo=2650 \
+  -each tc=120+0.1 \
+  -games 2 -rounds 10 \
+  -openings file=/path/to/larger_openings.pgn format=pgn order=random -repeat \
+  -pgnout aether_gauntlet.pgn
+```
 
 ---
 
