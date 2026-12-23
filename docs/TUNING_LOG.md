@@ -142,8 +142,10 @@ cutechess-cli.exe `
 - **Baseline Binary (`v0.1.0`, commit `d47f953`):**
   - `bench 6`: `137,841` nodes (`88.74%` first-move cutoff, `21.93%` TT hit rate); `bench 8`: `576,750` nodes.
   - `tests/conversion/winning.epd` (`42` positions at `50,000` nodes/move vs. `v0.1.0`): **`26` wins, `15` draws, `1` loss**.
-- **Stage 2 Diagnostic Classification (`aether_gauntlet_22e4de.pgn`, 123 games):**
+- **Stage 2 Diagnostic Classification (`aether_gauntlet.pgn` / `aether-0.1.0-anchor-gauntlet-120p0.1-123games.pgn`, `SHA-256: EDDB36185020506AC64B9D24587F636EA08EF9EF921AE41B02B7918B10336373`, 123 games):**
   - `12` non-wins where Aether's eval reached `>= +2.00` for `>= 10` Aether moves: `eval_collapse` (`7` games: Games `5, 32, 56, 66, 71, 99, 103`), `fifty_move` (`2` games: Games `10, 100`), `repetition` (`2` games: Games `13, 67`), `insufficient_material` (`1` game: Game `17`), `stalemate` (`0`).
+
+*(Note: Stage 3 80-game paired matches below ran in the internal `uci_arena` scratch runner at `nodes:60000`; those scratch `match_*.pgn` files are not committed or attached as release assets.)*
 
 | # | Experiment / Commit | UCI Option | Bench 6 (`Cutoff / TT`) | `winning.epd` (`50k` vs. `v0.1.0`) | Paired Match vs. `v0.1.0` (`Hash=64`, `nodes:60000`) | Decision |
 |---|---|---|---|---|---|---|
@@ -155,13 +157,18 @@ cutechess-cli.exe `
 | 6 | `ProgressSearch` (`7c126ca`: `raw_game_phase <= 10`, `rel_rank >= 5` pawn advance `+1500` ordering & LMR `r -= 1`) | `ProgressSearch` | `136,282` (`88.68% / 21.64%`) | **`38W 4D 0L`** (**`26/26` baseline wins**, `0` losses) | **`+25 =39 -16`** (`55.62%`, `+39.3 +/- 55.0 Elo`, `80` games) | **KEEP** |
 | 7 | `RookPawnDraw` (endgame scaling for wrong-bishop / cornered rook pawns) | `RookPawnDraw` | `136,282` (`88.68% / 21.64%`) | `38W 4D 0L` | `+24 =40 -16` (`55.00%`, `+34.9 +/- 54.3 Elo`, `80` games) | **REVERT** |
 
-- **Final `v0.2.0` Release Candidate Verification (`Cargo.toml` + `id name Aether 0.2.0`):**
-  - **Checks:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all `50` unit/integration tests (`21` lib, `2` conversion, `9` move_generation, `8` shallow perft, `6` search, `4` uci), and all `6` deep release `perft` suites passed (`3.02s`).
+- **Final `v0.2.0-dev` Release Candidate Verification (`7cabb79`, `Cargo.toml` + `id name Aether 0.2.0`; WIP — not merged to `main` or tagged):**
+  - **Clean Comparison Builds (`C:\aether-match\`):**
+    - `aether-v0.1.0.exe` (worktree `d47f953`, `SHA-256: 307c61d4d94fe214abc1955339e2c806d6f05a8a80b85267b686d5f1477a99e4`): `id name Aether 0.1.0`, `bench 6 = 137,841` nodes.
+    - `aether-v0.2.0-dev.exe` (`7cabb79`, `SHA-256: e6768c913ad10dd96528a4a963bf822aeffd6e40dd9526a398601270394016df`): `id name Aether 0.2.0`, `bench 6 = 136,282` nodes. Setting both `ConversionTerms=false` and `ProgressSearch=false` matched `v0.1.0` exact bestmove, score, and nodes at depth `8` on 5 spot-checked positions (`startpos`, `KBN_vs_K`, `KQ_vs_KR`, `KP_vs_K`, `EG_push`).
+  - **Checks:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all `50` unit/integration tests (`21` lib, `2` conversion, `9` move_generation, `8` shallow perft, `6` search, `4` uci), and all `6` deep release `perft` suites passed (`1.99s`; `perft 6` single run: `119,060,324` nodes in `0.818s`, `145,559,611 nps`).
   - **Bench Signature (`bench 6`, 3x):** `136,282` deterministic nodes (`88.68%` first-move cutoff, `21.64%` TT hit rate); NPS runs: `1,824,652`, `2,045,708`, `1,877,423` (median **`1,877,423 nps`**).
   - **Bench Signature (`bench 8`, 3x):** `544,089` deterministic nodes (`90.06%` first-move cutoff, `21.12%` TT hit rate); NPS runs: `1,594,887`, `1,589,900`, `1,507,538` (median **`1,589,900 nps`**).
-  - **120-Game Release Verification Match (`Aether 0.2.0` vs. `Aether 0.1.0`, `60` paired openings with colors reversed, `nodes=60000`, `Hash=64` MB, `1` thread, no pondering, no adjudication):**
-    - **`+35 =57 -28`** (**`52.92%`**, **`+20.3 +/- 45.3 Elo`**, 95% CI: `[-24.7, +65.9]`).
+  - **120-Game Internal Verification Match (`Aether 0.2.0` vs. `Aether 0.1.0`, internal `uci_arena` runner — NOT Cute Chess `120+0.1`):**
+    - Conditions: `60` paired openings with colors reversed, `nodes=60000`, `Hash=64` MB, `1` thread, no pondering, no adjudication.
+    - **`+35 =57 -28`** (**`52.92%`**, Wilson 95% CI: **`[44.03%, 61.62%]`**; Elo diff **`+20.3`**, Wilson Elo 95% CI: **`[-41.7, +82.2]`**, normal-approx `+/- 45.3` / `[-24.7, +65.9]`). **Inconclusive for overall Elo gain** (95% CI spans `50%` / `0` Elo).
     - Terminations: `63` checkmates (`44` White mates, `19` Black mates), `40` threefold repetitions, `12` insufficient material, `4` fifty-move rule, `1` max-plies (`400` halfmoves), **`0` forfeits, crashes, or illegal moves**.
-  - **Release Assets (local, gitignored):**
+  - **Local Assets (gitignored, not yet attached to a release):**
     - Binary: `dist/aether-0.2.0-windows-x86_64.exe` (`SHA-256: E6768C913AD10DD96528A4A963BF822AEFFD6E40DD9526A398601270394016DF`)
     - Match PGN: `aether-0.2.0-vs-0.1.0-nodes60k-120games.pgn` (`SHA-256: 947846E372895C04536149731AB06B90C6DE0FBE4F5B192E8A7B93103BDCB783`)
+  - **Pending / TODO:** `100`-game `120+0.1` Cute Chess head-to-head match (blocked until laptop power/sleep settings allow uninterrupted runtime) and SHA-256 traceability for external `42`-game / `63`-game gauntlets.
