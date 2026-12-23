@@ -108,14 +108,60 @@ cutechess-cli.exe `
   - Excluding forfeits: **`+38 =3 -1` in `42` games (`94.0%`)** (`38` checkmate wins, `1` checkmate loss in Game 24 as Black at ply `197`, `2` stalemate draws delivered by Aether in Games 39 and 50, `1` threefold-repetition draw in Game 21).
 - **Notes / Status:** Relative strength check against a handicapped Stockfish only (not an Elo rating). Attached to `v0.1.0` release as `aether-0.1.0-vs-sf2300-50games.pgn` (`no code changes`).
 
-### 2026-12-21 — Aether v0.1.0 Anchor Gauntlet (`K2 v.0.99`, `Lux 5.0`, `Stockfish 19 UCI_Elo=2650`) — no code changes
+### 2026-12-21 — Aether v0.1.0 Anchor Gauntlet Session 1 (`K2 0.99`, `Lux 5.0`, `Stockfish 19 UCI_Elo=2650`) — no code changes
 
 - **Version / Commit:** Aether `0.1.0`, commit `d47f953` (`v0.1.0` release binary, `SHA-256: 9ca2f67ab74b35709ecfeadf31e851cb1e55cfbba5cfa3926b2edd989997c40c`), `Hash=64` MB, `1` thread
-- **Conditions:** Cute Chess `1.5.1`, `120+0.1`, `concurrency=4`, pondering off, no adjudication, `0` `{book}` plies (startpos, `20` ECO opening names / `39` unique 8-ply starts), Windows 11, Intel i5-11400H, 8 GB RAM (`no code changes`)
-- **Results (Aether POV, `60` games, `0` forfeits/crashes):**
-  - vs. `K2 v.0.99` (32-bit x86, `Hash=64`, `Randomness=true`, supplied CCRL 40/15 `2713 +/-11`): **`+12 =2 -6`** (`20` games, **`65.0%`**)
+- **Conditions:** Cute Chess `1.5.1`, `120+0.1`, `concurrency=4`, pondering off, no adjudication, `0` `{book}` plies (startpos, `21` exact / `20` case-insensitive `[Opening]` names, `39` unique first-8-ply lines), Windows 11, Intel i5-11400H, 8 GB RAM (`no code changes`)
+- **Results (Aether POV, `60` games [games `1..60` of combined PGN], `0` forfeits/crashes):**
+  - vs. `K2 0.99` (`k2_099`, 32-bit x86, `Hash=64`, `Randomness=true`, supplied CCRL 40/15 `2713 +/-11`): **`+12 =2 -6`** (`20` games, **`65.0%`**)
   - vs. `Lux 5.0` (`an` in PGN, 64-bit x64, `Threads=1`, `Hash=64`, supplied CCRL 40/15 `2814 +/-16`): **`+3 =5 -12`** (`20` games, **`27.5%`**)
   - vs. `Stockfish 19` (`Threads=1`, `Hash=64`, `Move Overhead=30`, `UCI_LimitStrength=true`, `UCI_Elo=2650`): **`+12 =2 -6`** (`20` games, **`65.0%`**)
-  - **Overall:** **`+27 =9 -24`** (**`52.5%`**; White `+12 =4 -14`, Black `+15 =5 -10`; median depth `15` over `4,785` moves)
-- **Anchored Estimate (`40` anchor games, excluding Stockfish):** Combined MLE **`2737`** (`2736.84`), 4,000-replicate stratified bootstrap 95% interval **`2644`–`2826`** (`2634`–`2826` with seed `42`); single anchors split **`2821`** (`K2 v.0.99`) vs. **`2646`** (`Lux 5.0`). Rough personal estimate only, not a CCRL rating.
-- **Asset & Retention Note:** Gauntlet PGN copied for release upload as `dist/aether-0.1.0-anchor-gauntlet-120p0.1-60games.pgn` (`SHA-256: E6362497E0719C2FA4BCD20162B07662D6CB9CEE826A211B4E5CA9D4DEED4017`). Earlier runs whose PGNs were not kept for the release (including prior unattached local runs) are excluded from the verified release results table and rating estimate (`no code changes`).
+  - **Session Subtotal:** **`+27 =9 -24`** (**`52.5%`**; White `+12 =4 -14`, Black `+15 =5 -10`; `51` checkmates, `6` 3-fold repetitions, `2` insufficient material, `1` fifty-move rule, `0` forfeits)
+- **Notes:** Session 1 of the 123-game anchor gauntlet (`no code changes`); its earlier single-session rating estimate has been replaced by the combined 2026-12-21 + 2026-12-22 estimate below (not double-counted).
+
+### 2026-12-22 — Aether v0.1.0 Anchor Gauntlet Session 2 & Combined Estimate (`K2 0.99`, `Lux 5.0`, `Stockfish`) — no code changes
+
+- **Version / Commit:** Aether `0.1.0` (`no code changes` since `d47f953` / `v0.1.0`), `Hash=64` MB, `1` thread
+- **Conditions:** `120+0.1`, `concurrency=4` (confirmed from timestamps), pondering off, no adjudication, `0` `{book}` plies (startpos, `21` `[Opening]` names, `45` unique first-8-ply lines), Windows 11, Intel i5-11400H, 8 GB RAM; Cute Chess `1.5.1` / `Stockfish 19` / `UCI_Elo=2650` assumed carried over from `2026-12-21` (not stored in PGN tags) (`no code changes`)
+- **Session 2 Results (Aether POV, `63` games [games `61..123`], `0` forfeits/crashes):**
+  - vs. `K2 0.99` (`k2_099`, supplied CCRL 40/15 `2713 +/-11`): **`+4 =4 -13`** (`21` games, **`28.6%`**, `6.0/21`)
+  - vs. `Lux 5.0` (`an` in PGN, supplied CCRL 40/15 `2814 +/-16`): **`+2 =6 -13`** (`21` games, **`23.8%`**, `5.0/21`)
+  - vs. `Stockfish` (`stockfish-windows-x86-64-universal`, `UCI_LimitStrength=true`, `UCI_Elo=2650` assumed): **`+16 =1 -4`** (`21` games, **`78.6%`**, `16.5/21`)
+  - **Session Subtotal:** **`+22 =11 -30`** (**`43.7%`**, `27.5/63`; White `+13 =6 -14`, Black `+9 =5 -16`; `52` checkmates, `5` 3-fold repetitions, `4` fifty-move rule, `2` insufficient material, `0` forfeits)
+- **Combined Totals (`2026-12-21` + `2026-12-22`, `123` games, `0` forfeits/crashes):**
+  - `K2 0.99`: **`+16 =6 -19`** (`41` games, **`46.3%`**); `Lux 5.0` (`an`): **`+5 =11 -25`** (`41` games, **`25.6%`**); Anchors combined: **`+21 =17 -44`** (`82` games, **`36.0%`**); `Stockfish`: **`+28 =3 -10`** (`41` games, **`72.0%`**); All opponents: **`+49 =20 -54`** (`123` games, **`48.0%`**).
+- **Anchored Estimate (my own estimate, anchored to CCRL 40/15 ratings as supplied, not a CCRL rating; Stockfish excluded):**
+  - **Combined (`82` anchor games):** **`2661`** (`2661.30`), `10,000`-resample stratified bootstrap 95% interval **`2591`–`2729`** (`2591.25`–`2728.77`; single anchors: `K2 0.99` alone **`2688`** [`2687.53`], `Lux 5.0` alone **`2629`** [`2628.76`]).
+  - **Dec 22 only (`42` anchor games):** **`2580`** (`2580.01`), `10,000`-resample stratified bootstrap 95% interval **`2464`–`2677`** (`2463.52`–`2677.40`; `K2 0.99` alone `2554`, `Lux 5.0` alone `2612`).
+- **Asset & Exclusion Note:** Combined gauntlet PGN copied unchanged for release upload as `aether-0.1.0-anchor-gauntlet-120p0.1-123games.pgn` (`SHA-256: EDDB36185020506AC64B9D24587F636EA08EF9EF921AE41B02B7918B10336373`). The earlier `5+10` Stockfish run and prior `59+0.1` and `120+0.1` gauntlets with different opponents are excluded from the anchor-gauntlet summary and rating estimate (prior `59+0.1`/`120+0.1` gauntlet PGNs are no longer available, and the separate `5+10` PGN `aether-0.1.0-vs-sf2300-50games.pgn` is outside the anchor release PGN). (`no code changes`)
+
+---
+
+## v0.2.0 Endgame Conversion Tuning Log (2026-12-23)
+
+- **Baseline Binary (`v0.1.0`, commit `d47f953`):**
+  - `bench 6`: `137,841` nodes (`88.74%` first-move cutoff, `21.93%` TT hit rate); `bench 8`: `576,750` nodes.
+  - `tests/conversion/winning.epd` (`42` positions at `50,000` nodes/move vs. `v0.1.0`): **`26` wins, `15` draws, `1` loss**.
+- **Stage 2 Diagnostic Classification (`aether_gauntlet_22e4de.pgn`, 123 games):**
+  - `12` non-wins where Aether's eval reached `>= +2.00` for `>= 10` Aether moves: `eval_collapse` (`7` games: Games `5, 32, 56, 66, 71, 99, 103`), `fifty_move` (`2` games: Games `10, 100`), `repetition` (`2` games: Games `13, 67`), `insufficient_material` (`1` game: Game `17`), `stalemate` (`0`).
+
+| # | Experiment / Commit | UCI Option | Bench 6 (`Cutoff / TT`) | `winning.epd` (`50k` vs. `v0.1.0`) | Paired Match vs. `v0.1.0` (`Hash=64`, `nodes:60000`) | Decision |
+|---|---|---|---|---|---|---|
+| 1 | `EvalCalibration` (v1: blockaded passer + 15% pawnless draw) | `EvalCalibration` | — | `28W 14D 0L` | `24-31-25` (`49.38%`, `-4.3 +/- 60.2 Elo`, `80` games) | **REVERT** |
+| 2 | `EvalCalibration` (v2: tuned weights) | `EvalCalibration` | — | `28W 13D 1L` | `22-31-27` (`46.88%`, `-21.7 +/- 60.2 Elo`, `80` games) | **REVERT** |
+| 3 | `ConversionTerms` (`53f6fbf`: KBN bishop-corner mop-up, bare-king/pawnless mop-up, pawn-only rule-of-square + king-ahead) | `ConversionTerms` | `136,567` (`88.69% / 21.66%`) | `36W 5D 1L` (`25/26` baseline wins) | `+19 =43 -18` (`50.62%`, `+4.3 +/- 52.2 Elo`, `80` games) | **KEEP** |
+| 4 | `FiftyMoveScaling` (`|eval| < 300`, `hmc > 40` decay) | `FiftyMoveScaling` | `136,567` (`88.69% / 21.66%`) | `36W 5D 1L` | `+19 =41 -20` (`49.38%`, `-4.3 +/- 53.6 Elo`, `80` games) | **REVERT** |
+| 5 | `AheadRepetition` (v1: skip in-tree 2-fold draw when `static_eval > 50`) | `AheadRepetition` | `136,499` (`88.71% / 21.67%`) | `33W 8D 1L` (regressed `kpk-02/07`, `kqkr-01`, `krrkr-03`) | Not matched (conversion regression) | **REVERT** |
+| 6 | `ProgressSearch` (`7c126ca`: `raw_game_phase <= 10`, `rel_rank >= 5` pawn advance `+1500` ordering & LMR `r -= 1`) | `ProgressSearch` | `136,282` (`88.68% / 21.64%`) | **`38W 4D 0L`** (**`26/26` baseline wins**, `0` losses) | **`+25 =39 -16`** (`55.62%`, `+39.3 +/- 55.0 Elo`, `80` games) | **KEEP** |
+| 7 | `RookPawnDraw` (endgame scaling for wrong-bishop / cornered rook pawns) | `RookPawnDraw` | `136,282` (`88.68% / 21.64%`) | `38W 4D 0L` | `+24 =40 -16` (`55.00%`, `+34.9 +/- 54.3 Elo`, `80` games) | **REVERT** |
+
+- **Final `v0.2.0` Release Candidate Verification (`Cargo.toml` + `id name Aether 0.2.0`):**
+  - **Checks:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all `50` unit/integration tests (`21` lib, `2` conversion, `9` move_generation, `8` shallow perft, `6` search, `4` uci), and all `6` deep release `perft` suites passed (`3.02s`).
+  - **Bench Signature (`bench 6`, 3x):** `136,282` deterministic nodes (`88.68%` first-move cutoff, `21.64%` TT hit rate); NPS runs: `1,824,652`, `2,045,708`, `1,877,423` (median **`1,877,423 nps`**).
+  - **Bench Signature (`bench 8`, 3x):** `544,089` deterministic nodes (`90.06%` first-move cutoff, `21.12%` TT hit rate); NPS runs: `1,594,887`, `1,589,900`, `1,507,538` (median **`1,589,900 nps`**).
+  - **120-Game Release Verification Match (`Aether 0.2.0` vs. `Aether 0.1.0`, `60` paired openings with colors reversed, `nodes=60000`, `Hash=64` MB, `1` thread, no pondering, no adjudication):**
+    - **`+35 =57 -28`** (**`52.92%`**, **`+20.3 +/- 45.3 Elo`**, 95% CI: `[-24.7, +65.9]`).
+    - Terminations: `63` checkmates (`44` White mates, `19` Black mates), `40` threefold repetitions, `12` insufficient material, `4` fifty-move rule, `1` max-plies (`400` halfmoves), **`0` forfeits, crashes, or illegal moves**.
+  - **Release Assets (local, gitignored):**
+    - Binary: `dist/aether-0.2.0-windows-x86_64.exe` (`SHA-256: E6768C913AD10DD96528A4A963BF822AEFFD6E40DD9526A398601270394016DF`)
+    - Match PGN: `aether-0.2.0-vs-0.1.0-nodes60k-120games.pgn` (`SHA-256: 947846E372895C04536149731AB06B90C6DE0FBE4F5B192E8A7B93103BDCB783`)

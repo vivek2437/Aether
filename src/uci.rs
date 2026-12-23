@@ -14,7 +14,7 @@ use crate::search::{
 };
 use crate::transposition::{TranspositionTable, DEFAULT_TT_MB, MAX_TT_MB};
 
-const ENGINE_NAME: &str = "Aether 0.1.0";
+const ENGINE_NAME: &str = "Aether 0.2.0";
 const ENGINE_AUTHOR: &str = "Aether Contributors";
 
 /// Resources moved exclusively between the UCI reader thread and the search worker thread,
