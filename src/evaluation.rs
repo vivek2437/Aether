@@ -8,7 +8,7 @@ use crate::bitboard::{
     FILE_C, FILE_D, FILE_E, FILE_F, LIGHT_SQUARES, RANKS, RANK_4, RANK_5,
 };
 use crate::board::Board;
-use crate::constants::{Color, PieceType, Square};
+use crate::constants::{squares, Color, PieceType, Square};
 
 /// Midgame and endgame packed evaluation pair (`Copy` value type passed by register).
 #[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
@@ -67,6 +67,7 @@ pub struct EvalConfig {
     pub use_connected_pawns: bool,
     pub use_eg_king_activity: bool,
     pub use_endgame_scaling: bool,
+    pub use_conversion_terms: bool,
 }
 
 impl Default for EvalConfig {
@@ -75,6 +76,7 @@ impl Default for EvalConfig {
             use_connected_pawns: false,
             use_eg_king_activity: true,
             use_endgame_scaling: true,
+            use_conversion_terms: true,
         }
     }
 }
@@ -560,12 +562,14 @@ fn evaluate_side(
     let enemy_king_sq = board.king_square(!color);
     if passed_pawns.is_not_empty() {
         score += evaluate_passer_dynamics(
+            board,
             passed_pawns,
             all_occ,
             color,
             our_king_sq,
             enemy_king_sq,
             config.use_eg_king_activity,
+            config.use_conversion_terms,
         );
     }
 
@@ -655,23 +659,72 @@ fn evaluate_side(
     // 6. Own king safety: pawn shield and open/semi-open files near king.
     score += evaluate_king_safety(our_king_sq, color, our_pawns, their_pawns);
 
-    // 7. Endgame king mop-up when opponent is reduced to a bare king.
+    // 7. Endgame king mop-up when winning against a bare king or in pawnless winning endgames.
     if config.use_eg_king_activity {
         let their_occ = board.color_occupancy(!color);
-        if (their_occ ^ Bitboard::from_square(enemy_king_sq)).is_empty()
-            && !board.is_insufficient_material()
-        {
+        let their_bare_king = (their_occ ^ Bitboard::from_square(enemy_king_sq)).is_empty();
+        if their_bare_king && !board.is_insufficient_material() {
             let ef = (enemy_king_sq.file() as i32) * 2 - 7;
             let er = (enemy_king_sq.rank() as i32) * 2 - 7;
             let center_dist = ef.abs().max(er.abs()); // 1..=7
             let kf_dist = (our_king_sq.file() as i32 - enemy_king_sq.file() as i32).abs();
             let kr_dist = (our_king_sq.rank() as i32 - enemy_king_sq.rank() as i32).abs();
             let manhattan = kf_dist + kr_dist; // 2..=14
-            score += Score::new(0, center_dist * 8 + (14 - manhattan) * 4);
+
+            // K+B+N vs bare K: drive enemy king into a corner of the bishop's square color.
+            let our_b = board.pieces(color, PieceType::Bishop);
+            let our_n = board.pieces(color, PieceType::Knight);
+            let is_kbn = config.use_conversion_terms
+                && our_pawns.is_empty()
+                && board.pieces(color, PieceType::Queen).is_empty()
+                && board.pieces(color, PieceType::Rook).is_empty()
+                && our_b.count() == 1
+                && our_n.count() == 1;
+            if is_kbn {
+                let bishop_is_dark = (our_b & crate::bitboard::DARK_SQUARES).is_not_empty();
+                let (c1, c2) = if bishop_is_dark {
+                    (squares::A1, squares::H8)
+                } else {
+                    (squares::A8, squares::H1)
+                };
+                let d1 = (enemy_king_sq.file() as i32 - c1.file() as i32).abs()
+                    + (enemy_king_sq.rank() as i32 - c1.rank() as i32).abs();
+                let d2 = (enemy_king_sq.file() as i32 - c2.file() as i32).abs()
+                    + (enemy_king_sq.rank() as i32 - c2.rank() as i32).abs();
+                let corner_dist = d1.min(d2); // 0..=7
+                score += Score::new(
+                    0,
+                    (3 - corner_dist) * 35 + center_dist * 8 + (14 - manhattan) * 6,
+                );
+            } else if config.use_conversion_terms {
+                score += Score::new(0, center_dist * 10 + (14 - manhattan) * 6);
+            } else {
+                score += Score::new(0, center_dist * 8 + (14 - manhattan) * 4);
+            }
+        } else if config.use_conversion_terms && their_pawns.is_empty() {
+            let our_np = non_pawn_material(board, color);
+            let their_np = non_pawn_material(board, !color);
+            if our_np - their_np >= 380 {
+                let ef = (enemy_king_sq.file() as i32) * 2 - 7;
+                let er = (enemy_king_sq.rank() as i32) * 2 - 7;
+                let center_dist = ef.abs().max(er.abs());
+                let kf_dist = (our_king_sq.file() as i32 - enemy_king_sq.file() as i32).abs();
+                let kr_dist = (our_king_sq.rank() as i32 - enemy_king_sq.rank() as i32).abs();
+                let manhattan = kf_dist + kr_dist;
+                score += Score::new(0, center_dist * 10 + (14 - manhattan) * 6);
+            }
         }
     }
 
     score
+}
+
+#[inline]
+fn non_pawn_material(board: &Board, color: Color) -> i32 {
+    (board.pieces(color, PieceType::Knight).count() * 320
+        + board.pieces(color, PieceType::Bishop).count() * 330
+        + board.pieces(color, PieceType::Rook).count() * 500
+        + board.pieces(color, PieceType::Queen).count() * 900) as i32
 }
 
 #[inline]
@@ -754,17 +807,26 @@ fn evaluate_pawn_structure_side(
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn evaluate_passer_dynamics(
+    board: &Board,
     passed_pawns: Bitboard,
     all_occ: Bitboard,
     color: Color,
     our_king_sq: Square,
     enemy_king_sq: Square,
     use_eg_king_activity: bool,
+    use_conversion_terms: bool,
 ) -> Score {
     let mut score = Score::ZERO;
     let push_dir = color.pawn_push_delta().signum();
+    let pawn_only_eg = use_conversion_terms
+        && non_pawn_material(board, Color::White) == 0
+        && non_pawn_material(board, Color::Black) == 0;
+    let promo_rank = if color == Color::White { 7u8 } else { 0u8 };
+
     for sq in passed_pawns {
+        let rel_rank = relative_rank(color, sq);
         if let Some(stop_sq) = sq.offset(0, push_dir) {
             if !all_occ.contains(stop_sq) {
                 score += Score::new(0, 10);
@@ -773,7 +835,33 @@ fn evaluate_passer_dynamics(
         if use_eg_king_activity {
             let our_dist = chebyshev_distance(our_king_sq, sq);
             let enemy_dist = chebyshev_distance(enemy_king_sq, sq);
-            score += Score::new(0, (enemy_dist - our_dist) * 4);
+            let weight = if pawn_only_eg && rel_rank >= 3 { 7 } else { 4 };
+            score += Score::new(0, (enemy_dist - our_dist) * weight);
+        }
+        if pawn_only_eg {
+            let our_k_rel = relative_rank(color, our_king_sq);
+            let file_diff = (our_king_sq.file() as i32 - sq.file() as i32).abs();
+            if our_k_rel > rel_rank && file_diff <= 1 {
+                score += Score::new(0, 25);
+            }
+        }
+        if pawn_only_eg {
+            let pf = sq.file();
+            let ahead_on_file = FILES[pf as usize] & ranks_ahead_mask(color, sq.rank());
+            if (board.color_occupancy(color) & ahead_on_file).is_empty() {
+                if let Some(promo_sq) = Square::from_coords(pf, promo_rank) {
+                    let steps = if rel_rank == 1 {
+                        5
+                    } else {
+                        7 - rel_rank as i32
+                    };
+                    let enemy_dist = chebyshev_distance(enemy_king_sq, promo_sq);
+                    let tempo = i32::from(board.side_to_move() != color);
+                    if enemy_dist > steps + tempo {
+                        score += Score::new(0, 500);
+                    }
+                }
+            }
         }
     }
     score
@@ -998,6 +1086,48 @@ mod tests {
             },
         );
         assert!(with_conn > without_conn);
+    }
+
+    #[test]
+    fn conversion_terms_guide_kbn_corners_kqkr_and_unstoppable_pawns() {
+        init_tables();
+        let on_cfg = EvalConfig::default();
+        let off_cfg = EvalConfig {
+            use_conversion_terms: false,
+            ..Default::default()
+        };
+
+        // Light-squared bishop (c1? no, f1 is light!) drives enemy king toward a8/h1, not h8.
+        let right_corner = Board::from_fen("k7/8/2K5/8/8/8/6N1/5B2 w - - 0 1").unwrap();
+        let wrong_corner = Board::from_fen("7k/8/5K2/8/8/8/6N1/5B2 w - - 0 1").unwrap();
+        assert!(
+            evaluate_with_config(&right_corner, &on_cfg)
+                > evaluate_with_config(&wrong_corner, &on_cfg) + 50
+        );
+
+        // KQ vs KR rewards pushing enemy king to edge.
+        let edge_kr = Board::from_fen("6k1/5r2/8/8/8/8/6K1/7Q w - - 0 1").unwrap();
+        let center_kr = Board::from_fen("8/8/4k3/4r3/8/8/6K1/7Q w - - 0 1").unwrap();
+        assert!(
+            evaluate_with_config(&edge_kr, &on_cfg) - evaluate_with_config(&center_kr, &on_cfg)
+                > evaluate_with_config(&edge_kr, &off_cfg)
+                    - evaluate_with_config(&center_kr, &off_cfg)
+        );
+
+        // Unstoppable pawn gets rule-of-the-square bonus.
+        let unstop = Board::from_fen("8/1k6/8/5P2/8/4K3/8/8 w - - 0 1").unwrap();
+        assert!(
+            evaluate_with_config(&unstop, &on_cfg) > evaluate_with_config(&unstop, &off_cfg) + 300
+        );
+
+        // Symmetry preserved.
+        for fen in [
+            "7k/8/5K2/8/8/8/6N1/5B2 w - - 0 1",
+            "6k1/5r2/8/8/8/8/6K1/7Q w - - 0 1",
+            "8/1k6/8/5P2/8/4K3/8/8 w - - 0 1",
+        ] {
+            assert_eq!(ev(fen), ev(&mirror_fen(fen)));
+        }
     }
 
     #[test]

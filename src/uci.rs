@@ -85,6 +85,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                         "option name Move Overhead type spin default {DEFAULT_MOVE_OVERHEAD_MS} min 0 max {MAX_MOVE_OVERHEAD_MS}"
                     ),
                 );
+                send_line(&out, "option name ConversionTerms type check default true");
                 send_line(&out, "uciok");
             }
             "isready" => {
@@ -103,7 +104,12 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 reclaim_worker(&mut active_worker, &mut resources, &stop_flag, true);
                 let rest: Vec<&str> = tokens.collect();
                 if let Some(res) = resources.as_mut() {
-                    handle_setoption(&rest, &mut res.tt, &mut move_overhead_ms);
+                    handle_setoption(
+                        &rest,
+                        &mut res.tt,
+                        &mut move_overhead_ms,
+                        &mut res.searcher.eval_config,
+                    );
                 }
             }
             "position" => {
@@ -189,7 +195,12 @@ fn send_line<W: Write>(out: &Arc<Mutex<W>>, msg: &str) {
     }
 }
 
-fn handle_setoption(tokens: &[&str], tt: &mut TranspositionTable, move_overhead_ms: &mut u64) {
+fn handle_setoption(
+    tokens: &[&str],
+    tt: &mut TranspositionTable,
+    move_overhead_ms: &mut u64,
+    eval_config: &mut crate::evaluation::EvalConfig,
+) {
     let Some(np) = tokens.iter().position(|t| t.eq_ignore_ascii_case("name")) else {
         return;
     };
@@ -220,6 +231,20 @@ fn handle_setoption(tokens: &[&str], tt: &mut TranspositionTable, move_overhead_
         if let Ok(ms) = tokens[vp + 1].parse::<u64>() {
             *move_overhead_ms = ms.min(MAX_MOVE_OVERHEAD_MS);
         }
+    } else if opt_name.eq_ignore_ascii_case("conversionterms") {
+        if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
+            eval_config.use_conversion_terms = val;
+        }
+    }
+}
+
+fn parse_uci_bool(s: &str) -> Option<bool> {
+    if s.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if s.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
     }
 }
 
