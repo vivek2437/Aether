@@ -1,0 +1,27 @@
+# Aether v0.1.0 Diagnostic Set (12 games from aether_gauntlet.pgn where Aether eval >= +2.0 for >= 10 Aether moves and game was not won)
+# Causes: eval_collapse (7: G005, G032, G056, G066, G071, G099, G103), fifty_move (2: G010, G100), repetition (2: G013, G067), insufficient_material (1: G017)
+# Format: <FEN> ; id "<id>"; c0 "game=<n>; ply=<ply>; cause=<cause>; aether_eval=<cp_or_pawns>; result=<res>";
+r1bb1rk1/2p4p/1pp2p1p/p3P3/4P3/N1P2N1P/PP3PP1/R2R2K1 w - a6 0 15 ; id "diag-g005-p028-peak"; c0 "game=5; ply=28; cause=eval_collapse; aether_eval=+2.86; result=0-1";
+6r1/2p4p/1p2kP1p/2p1P3/2P1P3/pP3N1P/P1bN1KP1/8 w - - 1 27 ; id "diag-g005-p052-last"; c0 "game=5; ply=52; cause=eval_collapse; aether_eval=+2.08; result=0-1";
+8/1pp3k1/3p3p/QP1Pprp1/2P5/3P4/5bK1/8 b - - 3 74 ; id "diag-g010-p147-peak"; c0 "game=10; ply=147; cause=fifty_move; aether_eval=+3.79; result=1/2-1/2";
+8/1Qp3k1/1b1p3p/1PPP2p1/4p3/3r4/6K1/8 b - - 0 79 ; id "diag-g010-p157-last"; c0 "game=10; ply=157; cause=fifty_move; aether_eval=+3.49; result=1/2-1/2";
+8/4Pk2/3B4/3K4/r7/8/2P5/8 w - - 1 57 ; id "diag-g013-p112-peak"; c0 "game=13; ply=112; cause=repetition; aether_eval=+3.98; result=1/2-1/2";
+8/3kP3/3B4/1KP5/8/2r5/8/8 w - - 15 66 ; id "diag-g013-p130-last"; c0 "game=13; ply=130; cause=repetition; aether_eval=+2.76; result=1/2-1/2";
+5k2/3n3P/8/p5K1/P3B3/1N6/1b6/8 w - - 33 90 ; id "diag-g017-p178-peak"; c0 "game=17; ply=178; cause=insufficient_material; aether_eval=+4.31; result=1/2-1/2";
+7b/7P/1n3k2/8/5K2/5N2/2B5/8 w - - 36 124 ; id "diag-g017-p246-last"; c0 "game=17; ply=246; cause=insufficient_material; aether_eval=+3.63; result=1/2-1/2";
+3rr1k1/p2n1p1p/1p3npQ/1Bp1p3/P7/7P/1q3PPB/2R1R1K1 b - - 3 29 ; id "diag-g032-p057-peak"; c0 "game=32; ply=57; cause=eval_collapse; aether_eval=+3.03; result=1-0";
+3rr1k1/p2n1p1p/1p2qnpQ/1Bp3B1/P3p3/7P/5PP1/3RR1K1 b - - 7 35 ; id "diag-g032-p069-last"; c0 "game=32; ply=69; cause=eval_collapse; aether_eval=+2.01; result=1-0";
+1k2r3/1pp2b1p/5np1/3p2Q1/1n3NPP/2b2P2/5B2/rB1R2K1 b - g3 0 34 ; id "diag-g056-p067-peak"; c0 "game=56; ply=67; cause=eval_collapse; aether_eval=+2.93; result=1-0";
+1k2r3/2p2bQp/1p3n2/3p3p/1n3NP1/2b2P2/5B2/rB1R2K1 b - - 1 36 ; id "diag-g056-p071-last"; c0 "game=56; ply=71; cause=eval_collapse; aether_eval=+2.14; result=1-0";
+3k4/1pp3p1/p1p1Pnp1/P7/1B1P3r/8/1PP2PK1/4R3 w - - 3 28 ; id "diag-g066-p054-peak"; c0 "game=66; ply=54; cause=eval_collapse; aether_eval=+2.80; result=0-1";
+3k4/6p1/ppp1P1p1/8/3Pn3/B3P3/1PP3K1/8 w - - 0 33 ; id "diag-g066-p064-last"; c0 "game=66; ply=64; cause=eval_collapse; aether_eval=+2.08; result=0-1";
+8/1RPk4/1P6/8/8/1q2K3/4B1P1/8 w - - 33 91 ; id "diag-g067-p180-peak"; c0 "game=67; ply=180; cause=repetition; aether_eval=+6.67; result=1/2-1/2";
+1R6/2Pk4/1P3q2/8/8/5K2/4B1P1/8 w - - 43 96 ; id "diag-g067-p190-last"; c0 "game=67; ply=190; cause=repetition; aether_eval=+2.04; result=1/2-1/2";
+r2rn1k1/2q1bp2/b1p1p2Q/p3R3/P2P4/2N2N2/1PP2PPP/1R4K1 w - - 3 19 ; id "diag-g071-p036-peak"; c0 "game=71; ply=36; cause=eval_collapse; aether_eval=+3.32; result=0-1";
+4r3/3b2k1/n1p5/p4p2/P1NP4/1rP4R/5PPP/4R1K1 w - - 9 37 ; id "diag-g071-p072-last"; c0 "game=71; ply=72; cause=eval_collapse; aether_eval=+2.04; result=0-1";
+3r1qk1/R2Prpp1/2R4p/2Q5/1P4P1/6KP/2P5/8 w - - 1 41 ; id "diag-g099-p080-peak"; c0 "game=99; ply=80; cause=eval_collapse; aether_eval=+5.19; result=0-1";
+8/R2P2pk/5q1p/2Q2P2/1PP1K3/8/7r/8 w - - 1 50 ; id "diag-g099-p098-last"; c0 "game=99; ply=98; cause=eval_collapse; aether_eval=+3.28; result=0-1";
+8/5k2/5P2/4r2p/7P/6P1/R5K1/8 w - - 0 58 ; id "diag-g100-p114-peak"; c0 "game=100; ply=114; cause=fifty_move; aether_eval=+3.95; result=1/2-1/2";
+8/r6k/7P/3R2K1/8/8/8/8 w - - 7 70 ; id "diag-g100-p138-last"; c0 "game=100; ply=138; cause=fifty_move; aether_eval=+2.49; result=1/2-1/2";
+3r1k2/p3b3/3nP3/1pp1B3/8/6P1/PP2RPKP/8 w - - 2 30 ; id "diag-g103-p058-peak"; c0 "game=103; ply=58; cause=eval_collapse; aether_eval=+2.82; result=0-1";
+5k2/p1B1b3/4P3/2p5/1pn2PP1/3r4/PP2R1KP/8 w - - 3 33 ; id "diag-g103-p064-last"; c0 "game=103; ply=64; cause=eval_collapse; aether_eval=+2.10; result=0-1";
