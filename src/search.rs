@@ -79,6 +79,7 @@ pub struct SearchFeatures {
     pub use_aspiration: bool,
     pub use_check_ext: bool,
     pub use_pawn_table: bool,
+    pub use_progress_search: bool,
 }
 
 impl Default for SearchFeatures {
@@ -110,6 +111,7 @@ impl SearchFeatures {
             use_aspiration: enabled,
             use_check_ext: enabled,
             use_pawn_table: enabled,
+            use_progress_search: enabled,
         }
     }
     /// Minimal pure alpha-beta baseline (fixed-depth / iterative deepening only).
@@ -749,7 +751,11 @@ impl Searcher {
             let child_depth = depth - 1 + move_ext;
 
             let is_quiet = !mv.is_tactical();
-            let adv_pawn = self.features.use_adv_pawn_guard && is_advanced_pawn_push(board, mv);
+            let push_rank = pawn_push_rel_rank(board, mv);
+            let adv_pawn = self.features.use_adv_pawn_guard && push_rank.is_some_and(|r| r >= 5);
+            let progress_push = self.features.use_progress_search
+                && board.raw_game_phase() <= 10
+                && push_rank.is_some_and(|r| r >= 5);
             if is_quiet {
                 quiets_tried += 1;
             }
@@ -783,6 +789,7 @@ impl Searcher {
                 in_check,
                 gives_check,
                 improving,
+                progress_push,
             );
             board.unmake_move(mv);
             if self.aborted {
@@ -854,6 +861,7 @@ impl Searcher {
         in_check: bool,
         gives_check: bool,
         improving: bool,
+        progress_push: bool,
     ) -> i32 {
         if !self.features.use_pvs || idx == 0 {
             return -self.negamax(
@@ -876,6 +884,9 @@ impl Searcher {
                     r -= 1;
                 }
                 if gives_check {
+                    r -= 1;
+                }
+                if progress_push {
                     r -= 1;
                 }
                 if !improving {
@@ -1226,6 +1237,14 @@ impl Searcher {
                 } else {
                     Move::NONE
                 };
+                let progress_bonus = if self.features.use_progress_search
+                    && board.raw_game_phase() <= 10
+                    && pawn_push_rel_rank(board, mv).is_some_and(|r| r >= 5)
+                {
+                    1_500
+                } else {
+                    0
+                };
                 s = if mv == self.killers[ply][0] {
                     50_000
                 } else if mv == self.killers[ply][1] {
@@ -1233,7 +1252,7 @@ impl Searcher {
                 } else if counter.is_some() && mv == counter {
                     35_000
                 } else {
-                    self.history[side][mv.from_sq().index()][mv.to_sq().index()]
+                    self.history[side][mv.from_sq().index()][mv.to_sq().index()] + progress_bonus
                 };
             }
             scores[i] = s;
@@ -1242,18 +1261,16 @@ impl Searcher {
 }
 
 #[inline]
-fn is_advanced_pawn_push(board: &Board, mv: Move) -> bool {
-    let Some(piece) = board.piece_on(mv.from_sq()) else {
-        return false;
-    };
+fn pawn_push_rel_rank(board: &Board, mv: Move) -> Option<u8> {
+    let piece = board.piece_on(mv.from_sq())?;
     if piece.piece_type() != PieceType::Pawn {
-        return false;
+        return None;
     }
     let rel_rank = match piece.color() {
         Color::White => mv.to_sq().rank(),
         Color::Black => 7 - mv.to_sq().rank(),
     };
-    rel_rank >= 5
+    Some(rel_rank)
 }
 
 #[inline]
@@ -1381,5 +1398,33 @@ mod tests {
         assert_eq!(hit.score, 42);
         assert_eq!(hit.depth, 8);
         assert_eq!(hit.bound, Bound::Exact);
+    }
+
+    #[test]
+    fn progress_search_prioritizes_advanced_pawn_pushes() {
+        crate::bitboard::init_tables();
+        let board = Board::from_fen("6k1/8/8/5P2/8/8/R5K1/8 w - - 0 1").unwrap();
+        let mut moves = MoveList::new();
+        generate_legal(&board, &mut moves);
+        let push_idx = moves
+            .iter()
+            .position(|m| m.to_uci() == "f5f6")
+            .expect("f5f6 legal");
+        let rook_idx = moves
+            .iter()
+            .position(|m| m.to_uci() == "a2b2")
+            .expect("a2b2 legal");
+
+        let mut on_scores = [0i32; 256];
+        let mut off_scores = [0i32; 256];
+        let stop = Arc::new(AtomicBool::new(false));
+        let on = Searcher::new(Arc::clone(&stop));
+        let mut off = Searcher::new(stop);
+        off.features.use_progress_search = false;
+
+        on.score_moves(&board, &moves, &mut on_scores, Move::NONE, 0);
+        off.score_moves(&board, &moves, &mut off_scores, Move::NONE, 0);
+        assert!(on_scores[push_idx] > on_scores[rook_idx]);
+        assert!(on_scores[push_idx] > off_scores[push_idx]);
     }
 }

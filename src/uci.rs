@@ -86,6 +86,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                     ),
                 );
                 send_line(&out, "option name ConversionTerms type check default true");
+                send_line(&out, "option name ProgressSearch type check default true");
                 send_line(&out, "uciok");
             }
             "isready" => {
@@ -109,6 +110,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                         &mut res.tt,
                         &mut move_overhead_ms,
                         &mut res.searcher.eval_config,
+                        &mut res.searcher.features,
                     );
                 }
             }
@@ -200,6 +202,7 @@ fn handle_setoption(
     tt: &mut TranspositionTable,
     move_overhead_ms: &mut u64,
     eval_config: &mut crate::evaluation::EvalConfig,
+    features: &mut crate::search::SearchFeatures,
 ) {
     let Some(np) = tokens.iter().position(|t| t.eq_ignore_ascii_case("name")) else {
         return;
@@ -234,6 +237,10 @@ fn handle_setoption(
     } else if opt_name.eq_ignore_ascii_case("conversionterms") {
         if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
             eval_config.use_conversion_terms = val;
+        }
+    } else if opt_name.eq_ignore_ascii_case("progresssearch") {
+        if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
+            features.use_progress_search = val;
         }
     }
 }
