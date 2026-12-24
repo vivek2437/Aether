@@ -80,6 +80,7 @@ pub struct SearchFeatures {
     pub use_check_ext: bool,
     pub use_pawn_table: bool,
     pub use_progress_search: bool,
+    pub use_adaptive_time: bool,
 }
 
 impl Default for SearchFeatures {
@@ -112,6 +113,7 @@ impl SearchFeatures {
             use_check_ext: enabled,
             use_pawn_table: enabled,
             use_progress_search: enabled,
+            use_adaptive_time: enabled,
         }
     }
     /// Minimal pure alpha-beta baseline (fixed-depth / iterative deepening only).
@@ -180,16 +182,24 @@ struct TimeControl {
     start: Instant,
     soft_limit: Option<Duration>,
     hard_limit: Option<Duration>,
+    is_clock: bool,
 }
 
 impl TimeControl {
-    fn from_limits(limits: &SearchLimits, side: Color) -> Self {
+    fn build(
+        limits: &SearchLimits,
+        side: Color,
+        use_adaptive: bool,
+        fullmove: u32,
+        game_phase: i32,
+    ) -> Self {
         let start = Instant::now();
         if limits.infinite {
             return Self {
                 start,
                 soft_limit: None,
                 hard_limit: None,
+                is_clock: false,
             };
         }
         let overhead = limits
@@ -202,6 +212,7 @@ impl TimeControl {
                 start,
                 soft_limit: Some(hard),
                 hard_limit: Some(hard),
+                is_clock: false,
             };
         }
         let rem_opt = if side == Color::White {
@@ -217,35 +228,76 @@ impl TimeControl {
                 limits.binc_ms
             }
             .unwrap_or(0);
-            let base = if let Some(mtg) = limits.movestogo {
-                safe_rem / (mtg.max(1) as u64 + 1) + (inc * 3) / 4
-            } else {
-                safe_rem / 25 + (inc * 3) / 4
-            };
             let panic_threshold = overhead.saturating_mul(2).max(100);
-            let soft_ms = if rem < panic_threshold {
-                (safe_rem / 3).max(1)
+            let (soft_ms, hard_ms) = if use_adaptive {
+                if rem <= overhead {
+                    (1, 1)
+                } else if rem < panic_threshold {
+                    let s = (safe_rem / 4).max(1);
+                    let h = (safe_rem / 2).max(s);
+                    (s, h)
+                } else if let Some(mtg) = limits.movestogo {
+                    let mtg_clamped = mtg.max(1) as u64;
+                    if mtg_clamped == 1 {
+                        let s = (safe_rem / 2).max(1);
+                        let h = ((safe_rem * 3) / 4).max(s);
+                        (s, h)
+                    } else {
+                        let base = safe_rem / (mtg_clamped + 2) + (inc * 3) / 4;
+                        let s = base.min((safe_rem * 2) / 5).max(1);
+                        let h_cap = ((safe_rem * 3) / 5).max(s);
+                        let h = (s * 3).min(h_cap).max(s);
+                        (s, h)
+                    }
+                } else {
+                    let horizon = if fullmove <= 6 {
+                        27
+                    } else if game_phase >= 12 {
+                        21
+                    } else if game_phase >= 6 {
+                        23
+                    } else {
+                        27
+                    };
+                    let base = safe_rem / horizon + (inc * 4) / 5;
+                    let s = base.min((safe_rem * 2) / 5).max(1);
+                    let h_cap = ((safe_rem * 3) / 5).max(s);
+                    let h = (s * 3).min(h_cap).max(s);
+                    (s, h)
+                }
             } else {
-                base.min(safe_rem).max(1)
-            };
-            let hard_ms = if rem < panic_threshold {
-                soft_ms
-            } else {
-                (base * 3)
-                    .min((safe_rem * 2) / 3)
-                    .min(safe_rem)
-                    .max(soft_ms)
+                let base = if let Some(mtg) = limits.movestogo {
+                    safe_rem / (mtg.max(1) as u64 + 1) + (inc * 3) / 4
+                } else {
+                    safe_rem / 25 + (inc * 3) / 4
+                };
+                let soft_ms = if rem < panic_threshold {
+                    (safe_rem / 3).max(1)
+                } else {
+                    base.min(safe_rem).max(1)
+                };
+                let hard_ms = if rem < panic_threshold {
+                    soft_ms
+                } else {
+                    (base * 3)
+                        .min((safe_rem * 2) / 3)
+                        .min(safe_rem)
+                        .max(soft_ms)
+                };
+                (soft_ms, hard_ms)
             };
             return Self {
                 start,
                 soft_limit: Some(Duration::from_millis(soft_ms)),
                 hard_limit: Some(Duration::from_millis(hard_ms)),
+                is_clock: true,
             };
         }
         Self {
             start,
             soft_limit: None,
             hard_limit: None,
+            is_clock: false,
         }
     }
 
@@ -256,6 +308,20 @@ impl TimeControl {
     #[inline]
     fn soft_expired(&self) -> bool {
         self.soft_limit.is_some_and(|l| self.start.elapsed() >= l)
+    }
+    #[inline]
+    fn should_stop_next_depth(&self, _next_depth: u8, scale_pct: u64) -> bool {
+        let Some(soft) = self.soft_limit else {
+            return false;
+        };
+        if !self.is_clock {
+            return self.start.elapsed() >= soft;
+        }
+        let mut effective_soft_ms = (soft.as_millis() as u64 * scale_pct) / 100;
+        if let Some(hard) = self.hard_limit {
+            effective_soft_ms = effective_soft_ms.min(hard.as_millis() as u64);
+        }
+        self.elapsed_ms() >= effective_soft_ms.max(1)
     }
     #[inline]
     fn elapsed_ms(&self) -> u64 {
@@ -298,6 +364,7 @@ impl Searcher {
                 start: Instant::now(),
                 soft_limit: None,
                 hard_limit: None,
+                is_clock: false,
             },
             aborted: false,
             killers: [[Move::NONE; 2]; MAX_PLY],
@@ -330,12 +397,23 @@ impl Searcher {
         }
     }
 
-    fn prepare_search(&mut self, limits: &SearchLimits, side: Color, tt: &mut TranspositionTable) {
+    fn prepare_search(
+        &mut self,
+        limits: &SearchLimits,
+        board: &Board,
+        tt: &mut TranspositionTable,
+    ) {
         self.nodes = 0;
         self.seldepth = 0;
         self.stats = SearchStats::default();
         self.max_nodes = limits.max_nodes;
-        self.time = TimeControl::from_limits(limits, side);
+        self.time = TimeControl::build(
+            limits,
+            board.side_to_move(),
+            self.features.use_adaptive_time,
+            board.fullmove_number(),
+            board.raw_game_phase(),
+        );
         self.aborted = false;
         self.killers = [[Move::NONE; 2]; MAX_PLY];
         self.last_move = [Move::NONE; MAX_PLY];
@@ -363,7 +441,7 @@ impl Searcher {
     where
         F: FnMut(&IterationInfo),
     {
-        self.prepare_search(limits, board.side_to_move(), tt);
+        self.prepare_search(limits, board, tt);
 
         let mut root_moves = MoveList::new();
         generate_legal(board, &mut root_moves);
@@ -393,10 +471,19 @@ impl Searcher {
         let mut best_score: i32 = 0;
         let mut completed_depth = 0;
         let mut best_pv = vec![best_move];
+        let mut stable_iters = 0u32;
+        let mut scale_pct = 100u64;
 
         for depth in 1..=target_depth {
-            if depth > 1 && (self.time.soft_expired() || self.should_stop_now()) {
-                break;
+            if depth > 1 {
+                let stop_time = if self.features.use_adaptive_time {
+                    self.time.should_stop_next_depth(depth, scale_pct)
+                } else {
+                    self.time.soft_expired()
+                };
+                if stop_time || self.should_stop_now() {
+                    break;
+                }
             }
             self.seldepth = 0;
             let score = if self.features.use_aspiration
@@ -421,11 +508,35 @@ impl Searcher {
                 break;
             }
 
+            let prev_best_move = best_move;
+            let prev_score = best_score;
             completed_depth = depth;
             best_score = score;
             if self.pv_len[0] > 0 {
                 best_pv = self.pv_table[0][..self.pv_len[0]].to_vec();
                 best_move = best_pv[0];
+            }
+            if depth >= 5 {
+                if best_move == prev_best_move {
+                    stable_iters += 1;
+                } else {
+                    stable_iters = 0;
+                }
+                let mut next_scale = 100i64;
+                if depth >= 8 && stable_iters >= 4 {
+                    next_scale -= 10;
+                } else if best_move != prev_best_move {
+                    next_scale += 25;
+                }
+                let score_drop = prev_score - best_score;
+                if depth >= 6 && prev_score.abs() < MATE_THRESHOLD - 100 {
+                    if score_drop >= 60 {
+                        next_scale += 45;
+                    } else if score_drop >= 25 {
+                        next_scale += 25;
+                    }
+                }
+                scale_pct = next_scale.clamp(85, 165) as u64;
             }
 
             let time_ms = self.time.elapsed_ms();
@@ -446,6 +557,16 @@ impl Searcher {
                 },
                 pv: best_pv.clone(),
             });
+
+            if self.features.use_adaptive_time
+                && root_moves.len() == 1
+                && self.time.is_clock
+                && limits.max_depth.is_none()
+                && limits.max_nodes.is_none()
+                && !limits.infinite
+            {
+                break;
+            }
 
             if limits.max_depth.is_none()
                 && !limits.infinite
@@ -1322,49 +1443,120 @@ mod tests {
 
     #[test]
     fn move_overhead_time_control_and_clamping() {
-        let tc_default = TimeControl::from_limits(
-            &SearchLimits {
-                movetime_ms: Some(100),
-                ..Default::default()
-            },
-            Color::White,
-        );
-        assert_eq!(
-            tc_default.hard_limit,
-            Some(Duration::from_millis(100 - DEFAULT_MOVE_OVERHEAD_MS))
-        );
+        for adaptive in [false, true] {
+            let tc_default = TimeControl::build(
+                &SearchLimits {
+                    movetime_ms: Some(100),
+                    ..Default::default()
+                },
+                Color::White,
+                adaptive,
+                1,
+                24,
+            );
+            assert_eq!(
+                tc_default.hard_limit,
+                Some(Duration::from_millis(100 - DEFAULT_MOVE_OVERHEAD_MS))
+            );
 
-        let tc_zero = TimeControl::from_limits(
-            &SearchLimits {
-                movetime_ms: Some(100),
-                move_overhead_ms: Some(0),
-                ..Default::default()
-            },
-            Color::White,
-        );
-        assert_eq!(tc_zero.hard_limit, Some(Duration::from_millis(100)));
+            let tc_zero = TimeControl::build(
+                &SearchLimits {
+                    movetime_ms: Some(100),
+                    move_overhead_ms: Some(0),
+                    ..Default::default()
+                },
+                Color::White,
+                adaptive,
+                1,
+                24,
+            );
+            assert_eq!(tc_zero.hard_limit, Some(Duration::from_millis(100)));
 
-        let tc_clamped = TimeControl::from_limits(
-            &SearchLimits {
-                wtime_ms: Some(2_000),
-                move_overhead_ms: Some(5_000),
-                ..Default::default()
-            },
-            Color::White,
+            let tc_clamped = TimeControl::build(
+                &SearchLimits {
+                    wtime_ms: Some(2_000),
+                    move_overhead_ms: Some(5_000),
+                    ..Default::default()
+                },
+                Color::White,
+                adaptive,
+                1,
+                24,
+            );
+            assert!(
+                tc_clamped.hard_limit.unwrap()
+                    <= Duration::from_millis(2_000 - MAX_MOVE_OVERHEAD_MS)
+            );
+
+            let tc_low = TimeControl::build(
+                &SearchLimits {
+                    btime_ms: Some(10),
+                    move_overhead_ms: Some(30),
+                    ..Default::default()
+                },
+                Color::Black,
+                adaptive,
+                1,
+                24,
+            );
+            assert_eq!(tc_low.hard_limit, Some(Duration::from_millis(1)));
+        }
+    }
+
+    #[test]
+    fn adaptive_time_pacing_low_time_cap_and_only_move_exit() {
+        crate::bitboard::init_tables();
+
+        let limits_9s = SearchLimits {
+            wtime_ms: Some(9_000),
+            winc_ms: Some(100),
+            move_overhead_ms: Some(30),
+            ..Default::default()
+        };
+        let opening_tc = TimeControl::build(&limits_9s, Color::White, true, 1, 24);
+        let mid_tc = TimeControl::build(&limits_9s, Color::White, true, 12, 16);
+        let legacy_tc = TimeControl::build(&limits_9s, Color::White, false, 1, 24);
+        assert!(
+            opening_tc.soft_limit.unwrap() < legacy_tc.soft_limit.unwrap(),
+            "opening adaptive soft budget should conserve clock vs legacy /25"
         );
         assert!(
-            tc_clamped.hard_limit.unwrap() <= Duration::from_millis(2_000 - MAX_MOVE_OVERHEAD_MS)
+            mid_tc.soft_limit.unwrap() > opening_tc.soft_limit.unwrap(),
+            "middlegame budget should exceed opening budget at equal remaining time"
         );
 
-        let tc_low = TimeControl::from_limits(
+        let low_limits = SearchLimits {
+            wtime_ms: Some(105),
+            winc_ms: Some(100),
+            move_overhead_ms: Some(30),
+            ..Default::default()
+        };
+        let low_tc = TimeControl::build(&low_limits, Color::White, true, 40, 6);
+        let safe_rem = 105 - 30;
+        assert!(
+            low_tc.hard_limit.unwrap() <= Duration::from_millis((safe_rem * 3) / 5),
+            "adaptive hard limit must stay strictly below safe_rem in low time: {:?}",
+            low_tc.hard_limit
+        );
+
+        // Single legal move (Bf1 interposes against Re1+) exits after depth 1 on a clock TC.
+        let mut only_move_board =
+            Board::from_fen("6k1/5ppp/8/8/8/3B4/5PPP/4r1K1 w - - 0 1").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut searcher = Searcher::new(stop);
+        let mut tt = TranspositionTable::new_mb(1);
+        let res = searcher.search(
+            &mut only_move_board,
+            &mut tt,
             &SearchLimits {
-                btime_ms: Some(10),
-                move_overhead_ms: Some(30),
+                wtime_ms: Some(120_000),
+                winc_ms: Some(100),
                 ..Default::default()
             },
-            Color::Black,
+            |_| {},
         );
-        assert_eq!(tc_low.hard_limit, Some(Duration::from_millis(1)));
+        assert_eq!(res.best_move.to_uci(), "d3f1");
+        assert_eq!(res.depth, 1);
     }
 
     #[test]

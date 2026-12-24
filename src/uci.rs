@@ -87,6 +87,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 );
                 send_line(&out, "option name ConversionTerms type check default true");
                 send_line(&out, "option name ProgressSearch type check default true");
+                send_line(&out, "option name AdaptiveTime type check default true");
                 send_line(&out, "uciok");
             }
             "isready" => {
@@ -241,6 +242,10 @@ fn handle_setoption(
     } else if opt_name.eq_ignore_ascii_case("progresssearch") {
         if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
             features.use_progress_search = val;
+        }
+    } else if opt_name.eq_ignore_ascii_case("adaptivetime") {
+        if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
+            features.use_adaptive_time = val;
         }
     }
 }

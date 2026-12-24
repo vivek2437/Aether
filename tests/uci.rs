@@ -79,6 +79,9 @@ fn uci_handshake_options_malformed_and_concurrent_stop() {
     assert!(uci_lines
         .iter()
         .any(|l| l == "option name Move Overhead type spin default 30 min 0 max 1000"));
+    assert!(uci_lines
+        .iter()
+        .any(|l| l == "option name AdaptiveTime type check default true"));
 
     proc.send("setoption name Hash value 8");
     proc.send("setoption name Clear Hash");
