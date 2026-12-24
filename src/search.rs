@@ -81,6 +81,7 @@ pub struct SearchFeatures {
     pub use_pawn_table: bool,
     pub use_progress_search: bool,
     pub use_adaptive_time: bool,
+    pub use_nmp_guard: bool,
 }
 
 impl Default for SearchFeatures {
@@ -114,6 +115,7 @@ impl SearchFeatures {
             use_pawn_table: enabled,
             use_progress_search: enabled,
             use_adaptive_time: enabled,
+            use_nmp_guard: enabled,
         }
     }
     /// Minimal pure alpha-beta baseline (fixed-depth / iterative deepening only).
@@ -719,11 +721,12 @@ impl Searcher {
         let static_eval = if in_check {
             self.eval_stack[ply] = INF_SCORE;
             INF_SCORE
-        } else if depth <= 8
-            && (self.features.use_rfp
-                || self.features.use_lmr_table
-                || self.features.use_futility
-                || self.features.use_lmp)
+        } else if self.features.use_nmp_guard
+            || (depth <= 8
+                && (self.features.use_rfp
+                    || self.features.use_lmr_table
+                    || self.features.use_futility
+                    || self.features.use_lmp))
         {
             let e = self.static_evaluate(board);
             self.eval_stack[ply] = e;
@@ -756,15 +759,31 @@ impl Searcher {
             }
         }
 
+        let nmp_eval_ok = !self.features.use_nmp_guard
+            || (static_eval != INF_SCORE
+                && static_eval >= beta
+                && tt_hit.is_none_or(|hit| {
+                    !(hit.bound == Bound::Upper
+                        && hit.score < beta
+                        && hit.depth >= depth.saturating_sub(3))
+                }));
+
         if self.features.use_null_move
             && excluded_move.is_none()
             && allow_null
             && !is_pv
             && depth >= 3
             && !in_check
+            && nmp_eval_ok
             && has_non_pawn_material(board, board.side_to_move())
         {
-            let r = if depth >= 6 { 3 } else { 2 };
+            let base_r = if depth >= 6 { 3 } else { 2 };
+            let extra_r = if self.features.use_nmp_guard && depth >= 6 {
+                ((static_eval - beta) / 250).clamp(0, 2) as u8
+            } else {
+                0
+            };
+            let r = base_r + extra_r;
             self.last_move[ply] = Move::NONE;
             board.make_null_move();
             let null_score = -self.negamax(
@@ -783,7 +802,28 @@ impl Searcher {
                 return 0;
             }
             if null_score >= beta && null_score < MATE_THRESHOLD {
-                return beta;
+                let verify = self.features.use_nmp_guard
+                    && (depth >= 12 || (board.raw_game_phase() <= 4 && depth >= 8));
+                if !verify {
+                    return beta;
+                }
+                let ver_score = self.negamax(
+                    board,
+                    tt,
+                    depth.saturating_sub(1 + r),
+                    beta - 1,
+                    beta,
+                    ply,
+                    false,
+                    false,
+                    Move::NONE,
+                );
+                if self.aborted {
+                    return 0;
+                }
+                if ver_score >= beta {
+                    return beta;
+                }
             }
         }
 
