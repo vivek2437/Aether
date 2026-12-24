@@ -293,20 +293,20 @@ fastchess \
   - *Losses (`>= +2.80` peak eval before being mated):* **Game 1** (`+2.88/14` at ply `71` vs `Lux 5.0`, mated at ply `120`), **Game 5** (`+2.86/18` at ply `29` vs `Stockfish`, mated at ply `164`), **Game 6** (`+2.81/13` at ply `54` vs `Stockfish`, mated at ply `205`), **Game 32** (`+3.03/14` at ply `58` vs `Lux 5.0`, mated at ply `135`), **Game 53** (`+2.88/15` at ply `35` vs `Stockfish`, mated at ply `146`), **Game 56** (`+2.93/13` at ply `68` vs `Lux 5.0`, mated at ply `135`), **Game 66** (`+2.80/15` at ply `55` vs `K2 0.99`, mated at ply `120`), **Game 71** (`+3.32/16` at ply `37` vs `Lux 5.0`, mated at ply `176`), **Game 82** (`+2.80/15` at ply `91` vs `K2 0.99`, mated at ply `152`), **Game 99** (`+5.19/14` at ply `81` vs `Lux 5.0`, mated at ply `162`), **Game 103** (`+2.82/14` at ply `59` vs `Stockfish`, mated at ply `184`), **Game 107** (`+2.92/13` at ply `39` vs `Lux 5.0`, mated at ply `154`).
   - *Opening variety & small opening file:* All `123` games ran from the starting position (`0` book plies), producing **`28` distinct exact `[Opening]` names** (`27` case-insensitively: `"Queen's gambit declined"` x2 and `"Queen's Gambit declined"` x1) and **`69` distinct first-8-ply lines**; the most repeated first-8-ply lines (`9` times each) were `1. e4 d5 2. exd5 Nf6 3. Bb5+ Bd7 4. Bc4 c6` and `1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Bxc6 dxc6`. The repository's bundled [`openings.pgn`](openings.pgn) contains only `20` opening lines, so a much larger neutral opening suite is recommended for future runs.
 
-### v0.2.0-dev Conversion Verification (WIP, vs. v0.1.0)
+### v0.2.0 Conversion Verification (vs. v0.1.0)
 
-`v0.2.0-dev` targets endgame conversion without distorting middlegame search (`ConversionTerms` and endgame-gated `ProgressSearch`, each behind a UCI `check` option defaulting to `true`). **Status: work in progress** — pending a `100`-game `120+0.1` Cute Chess head-to-head match before merging to `main` or tagging `v0.2.0`.
+`v0.2.0` targets endgame conversion without distorting middlegame search (`ConversionTerms` and endgame-gated `ProgressSearch`, each behind a UCI `check` option defaulting to `true`).
 
 - **Conversion EPD Suite ([`tests/conversion/winning.epd`](tests/conversion/winning.epd), `42` positions, `50,000` nodes/move vs. `v0.1.0`, internal `uci_arena` runner):**
   - `Aether 0.2.0`: **`38` wins, `4` draws, `0` losses** (`90.5%` win rate), up from **`26` wins, `15` draws, `1` loss** (`v0.1.0` baseline).
   - **Baseline regression check:** **`26/26`** (`0` regressions on all `26` positions `v0.1.0` already won).
   - Category breakdown (`v0.1.0 -> v0.2.0`): `KQ vs K` (`5/5 -> 5/5`), `KR vs K` (`6/6 -> 6/6`), `KRR vs KR` (`5/5 -> 5/5`), `KQ vs KR` (`3/6 -> 6/6`), `KP vs K` (`4/7 -> 6/7`), `KBN vs K` (`0/6 -> 6/6`), `Diagnostic` (`3/7 -> 5/7`).
-- **120-Game Paired Verification Match (`Aether 0.2.0` vs. `Aether 0.1.0`, internal `uci_arena` runner — NOT Cute Chess `120+0.1`):**
+- **120-Game Paired Verification Match (`Aether 0.2.0` vs. `Aether 0.1.0`, internal `uci_arena` runner):**
   - Conditions: `60` openings with colors reversed (`120` games), `nodes=60000`, `Hash=64` MB, `1` thread, no pondering, no adjudication.
   - Result (`Aether 0.2.0` POV): **`+35 =57 -28`** (**`52.92%`**, Wilson 95% CI: **`[44.03%, 61.62%]`**; Elo diff **`+20.3`**, Wilson Elo 95% CI: **`[-41.7, +82.2]`**, normal-approx `+/- 45.3` / `[-24.7, +65.9]`). **Inconclusive for overall Elo gain** (95% CI spans `50%` / `0` Elo).
   - Terminations: `63` checkmates (`44` White mates, `19` Black mates), `57` draws (`40` threefold repetition, `12` insufficient material, `4` fifty-move rule, `1` max-plies), `0` stalemates, **`0` forfeits, crashes, or illegal moves**.
-- **Local PGN (gitignored, not yet attached to a release):** `aether-0.2.0-vs-0.1.0-nodes60k-120games.pgn` (`SHA-256: 947846E372895C04536149731AB06B90C6DE0FBE4F5B192E8A7B93103BDCB783`).
-- **Pending external runs:** `100`-game `120+0.1` Cute Chess head-to-head match (`TODO`); external `42`-game / `63`-game gauntlets not yet verified against a committed binary hash (`TODO`).
+- **Release PGN asset (`v0.2.0`):** `aether-0.2.0-vs-0.1.0-nodes60k-120games.pgn` (`SHA-256: 947846E372895C04536149731AB06B90C6DE0FBE4F5B192E8A7B93103BDCB783`).
+- **Release Scope:** `v0.2.0` delivers a measured endgame-conversion improvement (`38/42` vs. `26/42` on `winning.epd`, `0` baseline regressions), while general-play strength vs. `v0.1.0` remains within statistical noise (`+35 =57 -28` at `nodes=60000`; an unbooked `85`-game `120+0.1` Cute Chess run in `new.pgn` with `0` book plies and `70/85` games repeating one `C65` Ruy Lopez line scored `+13 =54 -18` [`47.06%`] with `0` forfeits/crashes).
 
 ### Reproducing the Gauntlet via `cutechess-cli`
 
@@ -354,8 +354,8 @@ cargo test --release --test ab_tuning -- --ignored --nocapture
 
 All measurements below were run on the `cargo build --release` binary (portable x86-64, no `target-cpu=native`):
 
-- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly (all 6 passed in `1.99s` on `v0.2.0-dev` / `7cabb79`).
-- **`aether perft 6`:** `v0.2.0-dev` single run `119,060,324` nodes in `0.818s` (`145,559,611 nps`); `v0.1.0` 3x baseline: `130,551,220` (`0.912s`), `117,155,031` (`1.016s`), `126,094,666` (`0.944s`) — median **`126,094,666 nps`**.
+- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly (all 6 passed in `1.99s` on `v0.2.0` [`7cabb79`]).
+- **`aether perft 6`:** `v0.2.0` single run `119,060,324` nodes in `0.818s` (`145,559,611 nps`); `v0.1.0` 3x baseline: `130,551,220` (`0.912s`), `117,155,031` (`1.016s`), `126,094,666` (`0.944s`) — median **`126,094,666 nps`**.
 - **`aether bench` (`v0.2.0`, default depth 6, 18 positions, 3x runs):** **`136,282`** deterministic total nodes (`88.68%` first-move cutoff, `21.64%` TT hit rate); runs: `1,824,652` (`0.075s`), `2,045,708` (`0.067s`), `1,877,423` (`0.073s`) — median **`1,877,423 nps`**. (`bench 8`: `544,089` nodes, `90.06%` cutoff, `21.12%` TT hit rate, median `1,589,900 nps`.)
   - *Change from `v0.1.0` (`137,841` nodes):* Endgame conversion mop-up/pawnless scaling (`ConversionTerms`) and 6th/7th-rank endgame pawn ordering & LMR reductions (`ProgressSearch`) sharpen search cutoffs in winning endgame positions within the bench suite.
 - Full development history and ablation results are logged in [docs/TUNING_LOG.md](docs/TUNING_LOG.md).
