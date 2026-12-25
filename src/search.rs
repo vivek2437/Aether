@@ -87,6 +87,7 @@ pub struct SearchFeatures {
     pub use_adaptive_time: bool,
     pub use_nmp_guard: bool,
     pub use_history_plus: bool,
+    pub use_see_pruning: bool,
 }
 
 impl Default for SearchFeatures {
@@ -122,6 +123,7 @@ impl SearchFeatures {
             use_adaptive_time: enabled,
             use_nmp_guard: enabled,
             use_history_plus: enabled,
+            use_see_pruning: enabled,
         }
     }
     /// Minimal pure alpha-beta baseline (fixed-depth / iterative deepening only).
@@ -870,6 +872,11 @@ impl Searcher {
 
         let can_lmp =
             self.features.use_lmp && excluded_move.is_none() && !is_pv && !in_check && depth <= 4;
+        let can_see_prune = self.features.use_see_pruning
+            && excluded_move.is_none()
+            && !is_pv
+            && !in_check
+            && depth <= 7;
         let lmp_base = 3 + (depth as usize) * (depth as usize);
         let lmp_limit = if improving {
             (lmp_base * 3) / 2
@@ -937,18 +944,40 @@ impl Searcher {
             if is_quiet {
                 quiets_tried += 1;
             }
-            board.make_move(mv);
-            let gives_check = board.is_in_check();
-            if is_quiet
+            let early_futility_or_lmp = is_quiet
                 && idx > 0
-                && !gives_check
                 && !adv_pawn
                 && mv != self.killers[ply][0]
                 && mv != self.killers[ply][1]
                 && best_score > -MATE_THRESHOLD
                 && ((can_futility_prune && static_eval + futility_margin <= alpha)
-                    || (can_lmp && quiets_tried > lmp_limit))
+                    || (can_lmp && quiets_tried > lmp_limit));
+            let see_pruned = if can_see_prune
+                && idx > 0
+                && mv != tt_move
+                && !adv_pawn
+                && !mv.is_promotion()
+                && !mv.is_castle()
+                && mv != self.killers[ply][0]
+                && mv != self.killers[ply][1]
+                && best_score > -MATE_THRESHOLD
+                && !early_futility_or_lmp
             {
+                let already_see_nonneg =
+                    !is_quiet && self.features.use_see_ordering && scores[idx] >= 0;
+                if already_see_nonneg {
+                    false
+                } else {
+                    let d = depth as i32;
+                    let threshold = if is_quiet { -20 * d * d } else { -90 * d };
+                    !see_ge(board, mv, threshold)
+                }
+            } else {
+                false
+            };
+            board.make_move(mv);
+            let gives_check = board.is_in_check();
+            if idx > 0 && !gives_check && (early_futility_or_lmp || see_pruned) {
                 board.unmake_move(mv);
                 continue;
             }
@@ -1807,5 +1836,50 @@ mod tests {
             searcher.cont_history_score(bad_mv.to_sq(), 1) < 0,
             "failed quiet should receive negative 1-ply continuation history"
         );
+    }
+
+    #[test]
+    fn see_pruning_reduces_low_depth_nodes_without_dropping_check_score() {
+        crate::bitboard::init_tables();
+        let mut board_on =
+            Board::from_fen("rnbqkbnr/pp3ppp/2pp4/4p3/3PP3/2NQ1N2/PPP2PPP/R1B1KB1R w KQkq - 0 5")
+                .expect("valid FEN");
+        let mut board_off = board_on.clone();
+        let mut tt_on = TranspositionTable::new_mb(1);
+        let mut tt_off = TranspositionTable::new_mb(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut s_on = Searcher::new(Arc::clone(&stop));
+        let mut s_off = Searcher::new(stop);
+        s_off.features.use_see_pruning = false;
+
+        let score_on = s_on.negamax(
+            &mut board_on,
+            &mut tt_on,
+            3,
+            -250,
+            250,
+            1,
+            false,
+            false,
+            Move::NONE,
+        );
+        let score_off = s_off.negamax(
+            &mut board_off,
+            &mut tt_off,
+            3,
+            -250,
+            250,
+            1,
+            false,
+            false,
+            Move::NONE,
+        );
+        assert!(
+            s_on.nodes < s_off.nodes,
+            "expected SeePruning to cut losing captures/quiets ({} vs {})",
+            s_on.nodes,
+            s_off.nodes
+        );
+        assert_eq!(score_on >= 250, score_off >= 250);
     }
 }
