@@ -68,6 +68,7 @@ pub struct EvalConfig {
     pub use_eg_king_activity: bool,
     pub use_endgame_scaling: bool,
     pub use_conversion_terms: bool,
+    pub use_eval_scale_v2: bool,
 }
 
 impl Default for EvalConfig {
@@ -77,6 +78,7 @@ impl Default for EvalConfig {
             use_eg_king_activity: true,
             use_endgame_scaling: true,
             use_conversion_terms: true,
+            use_eval_scale_v2: true,
         }
     }
 }
@@ -178,6 +180,8 @@ const EG_VALUES: [i32; 6] = [120, 310, 330, 520, 950, 0];
 
 const CORE_CENTER: Bitboard = Bitboard((FILE_D.0 | FILE_E.0) & (RANK_4.0 | RANK_5.0));
 const CENTRAL_FILES: Bitboard = Bitboard(FILE_C.0 | FILE_D.0 | FILE_E.0 | FILE_F.0);
+const QUEENSIDE_FILES: Bitboard = Bitboard(FILES[0].0 | FILES[1].0 | FILES[2].0 | FILES[3].0);
+const KINGSIDE_FILES: Bitboard = Bitboard(FILES[4].0 | FILES[5].0 | FILES[6].0 | FILES[7].0);
 
 const ADJACENT_FILES: [Bitboard; 8] = [
     FILES[1],
@@ -440,7 +444,7 @@ fn evaluate_with_pawn_terms(
         (total.mg * clamped_phase + total.eg * (TOTAL_PHASE - clamped_phase)) / TOTAL_PHASE;
 
     if config.use_endgame_scaling {
-        let scale = endgame_scale_factor(board, white_pov);
+        let scale = endgame_scale_factor(board, white_pov, config.use_eval_scale_v2);
         white_pov = (white_pov * scale) / 100;
     }
 
@@ -452,7 +456,7 @@ fn evaluate_with_pawn_terms(
 }
 
 /// Returns a percentage scaling factor (`10..=100`) for insufficient/drawish endgame imbalances.
-fn endgame_scale_factor(board: &Board, white_pov: i32) -> i32 {
+fn endgame_scale_factor(board: &Board, white_pov: i32, use_eval_scale_v2: bool) -> i32 {
     if white_pov == 0 {
         return 100;
     }
@@ -518,7 +522,99 @@ fn endgame_scale_factor(board: &Board, white_pov: i32) -> i32 {
         }
     }
 
-    100
+    if !use_eval_scale_v2 {
+        return 100;
+    }
+
+    let mut scale = 100i32;
+    let pawn_diff = (strong_pawns as i32 - weak_pawns as i32).abs();
+
+    // Pure KR+pawns vs KR endgames: KRP vs KR and single-flank +1 pawn rook endgames are drawish.
+    if strong_q == 0
+        && weak_q == 0
+        && strong_r == 1
+        && weak_r == 1
+        && strong_n + strong_b + weak_n + weak_b == 0
+    {
+        if strong_pawns == 1 && weak_pawns == 0 {
+            if let Some(pawn_sq) = board.pieces(strong, PieceType::Pawn).lsb() {
+                let weak_k = board.king_square(weak);
+                let promo_sq =
+                    Square::from_coords(pawn_sq.file(), strong.promotion_rank()).unwrap_or(pawn_sq);
+                let k_ahead = relative_rank(strong, weak_k) > relative_rank(strong, pawn_sq)
+                    && (weak_k.file() as i32 - pawn_sq.file() as i32).abs() <= 1;
+                if k_ahead || chebyshev_distance(weak_k, promo_sq) <= 2 {
+                    scale = scale.min(45);
+                } else {
+                    scale = scale.min(72);
+                }
+            }
+        } else if strong_pawns <= 4 && pawn_diff <= 1 {
+            let all_pawns = board.pieces(Color::White, PieceType::Pawn)
+                | board.pieces(Color::Black, PieceType::Pawn);
+            if all_pawns.is_not_empty()
+                && ((all_pawns & QUEENSIDE_FILES).is_empty()
+                    || (all_pawns & KINGSIDE_FILES).is_empty())
+            {
+                scale = scale.min(60);
+            }
+        }
+    }
+
+    // Opposite-colored bishops + 1 rook each with <= 1 pawn difference.
+    if strong_q == 0
+        && weak_q == 0
+        && strong_n == 0
+        && weak_n == 0
+        && strong_r == 1
+        && weak_r == 1
+        && strong_b == 1
+        && weak_b == 1
+        && pawn_diff <= 1
+    {
+        let wb_light =
+            (board.pieces(Color::White, PieceType::Bishop) & LIGHT_SQUARES).is_not_empty();
+        let bb_light =
+            (board.pieces(Color::Black, PieceType::Bishop) & LIGHT_SQUARES).is_not_empty();
+        if wb_light != bb_light {
+            scale = scale.min(65);
+        }
+    }
+
+    // Minor + 1 pawn vs minor (no rooks/queens) is nearly always drawn.
+    if strong_q == 0
+        && weak_q == 0
+        && strong_r == 0
+        && weak_r == 0
+        && strong_b + strong_n == 1
+        && weak_b + weak_n == 1
+        && strong_pawns == 1
+        && weak_pawns == 0
+    {
+        scale = scale.min(50);
+    }
+
+    // Single minor + <=2 extra pawns vs rook fortress scaling.
+    if strong_q == 0
+        && weak_q == 0
+        && strong_r == 0
+        && weak_r == 1
+        && strong_b + strong_n == 1
+        && weak_b + weak_n == 0
+        && strong_pawns >= weak_pawns
+        && strong_pawns - weak_pawns <= 2
+    {
+        scale = scale.min(68);
+    }
+
+    // Mild 50-move halfmove-clock decay when neither side has a bare king.
+    let hmc = board.halfmove_clock() as i32;
+    if hmc >= 40 && !weak_bare_king {
+        let hmc_scale = (240 - hmc.min(100)) / 2;
+        scale = (scale * hmc_scale) / 100;
+    }
+
+    scale.clamp(10, 100)
 }
 
 /// Computes the game phase (`0` = pure endgame, `24` = full starting material).
@@ -570,6 +666,7 @@ fn evaluate_side(
             enemy_king_sq,
             config.use_eg_king_activity,
             config.use_conversion_terms,
+            config.use_eval_scale_v2,
         );
     }
 
@@ -817,6 +914,7 @@ fn evaluate_passer_dynamics(
     enemy_king_sq: Square,
     use_eg_king_activity: bool,
     use_conversion_terms: bool,
+    use_eval_scale_v2: bool,
 ) -> Score {
     let mut score = Score::ZERO;
     let push_dir = color.pawn_push_delta().signum();
@@ -824,12 +922,33 @@ fn evaluate_passer_dynamics(
         && non_pawn_material(board, Color::White) == 0
         && non_pawn_material(board, Color::Black) == 0;
     let promo_rank = if color == Color::White { 7u8 } else { 0u8 };
+    let their_occ = board.color_occupancy(!color);
+    let our_rooks = board.pieces(color, PieceType::Rook);
+    let their_rooks = board.pieces(!color, PieceType::Rook);
 
     for sq in passed_pawns {
         let rel_rank = relative_rank(color, sq);
         if let Some(stop_sq) = sq.offset(0, push_dir) {
             if !all_occ.contains(stop_sq) {
                 score += Score::new(0, 10);
+            } else if use_eval_scale_v2 && !pawn_only_eg && their_occ.contains(stop_sq) {
+                let pen_mg = PASSED_BONUS_MG[rel_rank as usize] / 3;
+                let pen_eg = if stop_sq == enemy_king_sq {
+                    PASSED_BONUS_EG[rel_rank as usize] / 2
+                } else {
+                    (PASSED_BONUS_EG[rel_rank as usize] * 2) / 5
+                };
+                score -= Score::new(pen_mg, pen_eg);
+            }
+        }
+        if use_eval_scale_v2 && !pawn_only_eg && (our_rooks | their_rooks).is_not_empty() {
+            let strict_behind = FILES[sq.file() as usize]
+                & (ranks_behind_or_equal_mask(color, sq.rank()) ^ Bitboard::from_square(sq));
+            if (our_rooks & strict_behind).is_not_empty() {
+                score += Score::new(8, 22);
+            }
+            if (their_rooks & strict_behind).is_not_empty() {
+                score -= Score::new(6, 18);
             }
         }
         if use_eg_king_activity {
@@ -1181,5 +1300,45 @@ mod tests {
                 assert_eq!(second, uncached, "cache hit mismatch on {fen}");
             }
         }
+    }
+
+    #[test]
+    fn eval_scale_v2_reduces_drawn_rook_inflation_and_values_rook_behind_passer() {
+        init_tables();
+        let on_cfg = EvalConfig::default();
+        let off_cfg = EvalConfig {
+            use_eval_scale_v2: false,
+            ..Default::default()
+        };
+
+        // Game 79 K+R+b2 vs K+R blockaded by Kb1 and Game 41 same-wing K+R+2P vs K+R+P.
+        for fen in [
+            "8/8/8/8/3k4/2R5/1p2r3/1K6 w - - 14 76",
+            "5R2/8/5r2/5kp1/7p/5P2/6K1/8 w - - 12 61",
+            "3k4/3Bp1r1/2P5/3P1Kp1/6P1/6P1/8/8 b - - 78 105",
+        ] {
+            let b = Board::from_fen(fen).unwrap();
+            let ev_on = evaluate_with_config(&b, &on_cfg);
+            let ev_off = evaluate_with_config(&b, &off_cfg);
+            assert!(
+                ev_on.abs() < ev_off.abs(),
+                "expected EvalScaleV2 to shrink inflation on {fen}: on={ev_on} off={ev_off}"
+            );
+            assert_eq!(
+                evaluate_with_config(&Board::from_fen(&mirror_fen(fen)).unwrap(), &on_cfg),
+                ev_on
+            );
+        }
+
+        let own_rook_behind = Board::from_fen("4k3/r7/8/3P4/8/8/2RR4/4K3 w - - 0 1").unwrap();
+        let enemy_rook_behind = Board::from_fen("4k3/8/8/3P4/8/8/R1Rr4/4K3 w - - 0 1").unwrap();
+        assert!(
+            evaluate_with_config(&own_rook_behind, &on_cfg)
+                > evaluate_with_config(&own_rook_behind, &off_cfg)
+        );
+        assert!(
+            evaluate_with_config(&enemy_rook_behind, &on_cfg)
+                < evaluate_with_config(&enemy_rook_behind, &off_cfg)
+        );
     }
 }
