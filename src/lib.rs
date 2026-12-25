@@ -8,6 +8,7 @@ pub mod board;
 pub mod chess_move;
 pub mod constants;
 pub mod epd;
+pub mod eval_v2;
 pub mod evaluation;
 pub mod movegen;
 pub mod search;

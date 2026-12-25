@@ -92,6 +92,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 send_line(&out, "option name HistoryPlus type check default true");
                 send_line(&out, "option name SeePruning type check default true");
                 send_line(&out, "option name EvalScaleV2 type check default true");
+                send_line(&out, "option name EvalV2 type check default true");
                 send_line(&out, "uciok");
             }
             "isready" => {
@@ -246,6 +247,11 @@ fn handle_setoption(
     } else if opt_name.eq_ignore_ascii_case("evalscalev2") {
         if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
             eval_config.use_eval_scale_v2 = val;
+        }
+    } else if opt_name.eq_ignore_ascii_case("evalv2") {
+        if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
+            eval_config.use_eval_v2 = val;
+            eval_config.use_connected_pawns = val;
         }
     } else if opt_name.eq_ignore_ascii_case("progresssearch") {
         if let Some(val) = parse_uci_bool(tokens[vp + 1]) {

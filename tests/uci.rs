@@ -94,6 +94,9 @@ fn uci_handshake_options_malformed_and_concurrent_stop() {
     assert!(uci_lines
         .iter()
         .any(|l| l == "option name EvalScaleV2 type check default true"));
+    assert!(uci_lines
+        .iter()
+        .any(|l| l == "option name EvalV2 type check default true"));
 
     proc.send("setoption name Hash value 8");
     proc.send("setoption name Clear Hash");

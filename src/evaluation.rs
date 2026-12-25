@@ -69,16 +69,18 @@ pub struct EvalConfig {
     pub use_endgame_scaling: bool,
     pub use_conversion_terms: bool,
     pub use_eval_scale_v2: bool,
+    pub use_eval_v2: bool,
 }
 
 impl Default for EvalConfig {
     fn default() -> Self {
         Self {
-            use_connected_pawns: false,
+            use_connected_pawns: true,
             use_eg_king_activity: true,
             use_endgame_scaling: true,
             use_conversion_terms: true,
             use_eval_scale_v2: true,
+            use_eval_v2: true,
         }
     }
 }
@@ -139,7 +141,12 @@ impl PawnTable {
     }
 
     #[inline]
-    fn probe_or_compute(&mut self, board: &Board, use_connected: bool) -> (Score, [Bitboard; 2]) {
+    fn probe_or_compute(
+        &mut self,
+        board: &Board,
+        use_connected: bool,
+        use_eval_v2: bool,
+    ) -> (Score, [Bitboard; 2]) {
         let white_pawns = board.pieces(Color::White, PieceType::Pawn);
         let black_pawns = board.pieces(Color::Black, PieceType::Pawn);
         if white_pawns.is_empty() && black_pawns.is_empty() {
@@ -147,7 +154,7 @@ impl PawnTable {
         }
 
         let key = board.pawn_key();
-        let req_flag = 1u8 | (u8::from(use_connected) << 1);
+        let req_flag = 1u8 | (u8::from(use_connected) << 1) | (u8::from(use_eval_v2) << 2);
         let idx = (key as usize) & (PAWN_TABLE_ENTRIES - 1);
         let slot = &self.entries[idx];
         if slot.flags == req_flag && slot.key == key {
@@ -157,7 +164,11 @@ impl PawnTable {
             );
         }
 
-        let (score, passed) = evaluate_pawn_structure_both(white_pawns, black_pawns, use_connected);
+        let (score, passed) = if use_eval_v2 {
+            crate::eval_v2::evaluate_v2_pawn_structure(white_pawns, black_pawns, use_connected)
+        } else {
+            evaluate_pawn_structure_both(white_pawns, black_pawns, use_connected)
+        };
         if let (Ok(mg), Ok(eg)) = (i16::try_from(score.mg), i16::try_from(score.eg)) {
             self.entries[idx] = PawnEntry {
                 key,
@@ -172,18 +183,18 @@ impl PawnTable {
     }
 }
 
-const TOTAL_PHASE: i32 = 24;
+pub(crate) const TOTAL_PHASE: i32 = 24;
 pub(crate) const PHASE_WEIGHTS: [i32; 6] = [0, 1, 1, 2, 4, 0];
 
 const MG_VALUES: [i32; 6] = [100, 320, 330, 500, 900, 0];
 const EG_VALUES: [i32; 6] = [120, 310, 330, 520, 950, 0];
 
-const CORE_CENTER: Bitboard = Bitboard((FILE_D.0 | FILE_E.0) & (RANK_4.0 | RANK_5.0));
-const CENTRAL_FILES: Bitboard = Bitboard(FILE_C.0 | FILE_D.0 | FILE_E.0 | FILE_F.0);
+pub(crate) const CORE_CENTER: Bitboard = Bitboard((FILE_D.0 | FILE_E.0) & (RANK_4.0 | RANK_5.0));
+pub(crate) const CENTRAL_FILES: Bitboard = Bitboard(FILE_C.0 | FILE_D.0 | FILE_E.0 | FILE_F.0);
 const QUEENSIDE_FILES: Bitboard = Bitboard(FILES[0].0 | FILES[1].0 | FILES[2].0 | FILES[3].0);
 const KINGSIDE_FILES: Bitboard = Bitboard(FILES[4].0 | FILES[5].0 | FILES[6].0 | FILES[7].0);
 
-const ADJACENT_FILES: [Bitboard; 8] = [
+pub(crate) const ADJACENT_FILES: [Bitboard; 8] = [
     FILES[1],
     Bitboard(FILES[0].0 | FILES[2].0),
     Bitboard(FILES[1].0 | FILES[3].0),
@@ -194,13 +205,13 @@ const ADJACENT_FILES: [Bitboard; 8] = [
     FILES[6],
 ];
 
-const PASSED_BONUS_MG: [i32; 8] = [0, 5, 10, 20, 35, 60, 100, 0];
-const PASSED_BONUS_EG: [i32; 8] = [0, 10, 20, 40, 70, 115, 175, 0];
-const CONNECTED_BONUS_MG: [i32; 8] = [0, 4, 6, 8, 14, 24, 36, 0];
-const CONNECTED_BONUS_EG: [i32; 8] = [0, 4, 6, 10, 18, 30, 45, 0];
+pub(crate) const PASSED_BONUS_MG: [i32; 8] = [0, 5, 10, 20, 35, 60, 100, 0];
+pub(crate) const PASSED_BONUS_EG: [i32; 8] = [0, 10, 20, 40, 70, 115, 175, 0];
+pub(crate) const CONNECTED_BONUS_MG: [i32; 8] = [0, 4, 6, 8, 14, 24, 36, 0];
+pub(crate) const CONNECTED_BONUS_EG: [i32; 8] = [0, 4, 6, 10, 18, 30, 45, 0];
 
 #[rustfmt::skip]
-const PAWN_MG_PST: [i32; 64] = [
+pub(crate) const PAWN_MG_PST: [i32; 64] = [
      0,   0,   0,   0,   0,   0,   0,   0,
     50,  50,  50,  50,  50,  50,  50,  50,
     10,  10,  20,  30,  30,  20,  10,  10,
@@ -212,7 +223,7 @@ const PAWN_MG_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const PAWN_EG_PST: [i32; 64] = [
+pub(crate) const PAWN_EG_PST: [i32; 64] = [
      0,   0,   0,   0,   0,   0,   0,   0,
     80,  80,  80,  80,  80,  80,  80,  80,
     50,  50,  50,  50,  50,  50,  50,  50,
@@ -224,7 +235,7 @@ const PAWN_EG_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const KNIGHT_PST: [i32; 64] = [
+pub(crate) const KNIGHT_PST: [i32; 64] = [
     -50, -40, -30, -30, -30, -30, -40, -50,
     -40, -20,   0,   0,   0,   0, -20, -40,
     -30,   0,  10,  15,  15,  10,   0, -30,
@@ -236,7 +247,7 @@ const KNIGHT_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const BISHOP_PST: [i32; 64] = [
+pub(crate) const BISHOP_PST: [i32; 64] = [
     -20, -10, -10, -10, -10, -10, -10, -20,
     -10,   0,   0,   0,   0,   0,   0, -10,
     -10,   0,   5,  10,  10,   5,   0, -10,
@@ -248,7 +259,7 @@ const BISHOP_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const ROOK_PST: [i32; 64] = [
+pub(crate) const ROOK_PST: [i32; 64] = [
      0,   0,   0,   0,   0,   0,   0,   0,
      5,  10,  10,  10,  10,  10,  10,   5,
     -5,   0,   0,   0,   0,   0,   0,  -5,
@@ -260,7 +271,7 @@ const ROOK_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const QUEEN_PST: [i32; 64] = [
+pub(crate) const QUEEN_PST: [i32; 64] = [
     -20, -10, -10,  -5,  -5, -10, -10, -20,
     -10,   0,   0,   0,   0,   0,   0, -10,
     -10,   0,   5,   5,   5,   5,   0, -10,
@@ -272,7 +283,7 @@ const QUEEN_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const KING_MG_PST: [i32; 64] = [
+pub(crate) const KING_MG_PST: [i32; 64] = [
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
     -30, -40, -40, -50, -50, -40, -40, -30,
@@ -284,7 +295,7 @@ const KING_MG_PST: [i32; 64] = [
 ];
 
 #[rustfmt::skip]
-const KING_EG_PST: [i32; 64] = [
+pub(crate) const KING_EG_PST: [i32; 64] = [
     -50, -40, -30, -20, -20, -30, -40, -50,
     -30, -20, -10,   0,   0, -10, -20, -30,
     -30, -10,  20,  30,  30,  20, -10, -30,
@@ -343,8 +354,8 @@ const RANKS_BEHIND_EQ: [[Bitboard; 8]; 2] = {
     table
 };
 
-/// Precomputed combined material + PST table indexed by `[color][piece_type][square]`.
-pub(crate) const PSQT: [[[Score; 64]; 6]; 2] = {
+/// Precomputed Stage 3A legacy PSQT table kept for exact EvalV2=false ablation comparisons.
+const LEGACY_PSQT: [[[Score; 64]; 6]; 2] = {
     let mut table = [[[Score::ZERO; 64]; 6]; 2];
     let mut c = 0usize;
     while c < 2 {
@@ -373,8 +384,82 @@ pub(crate) const PSQT: [[[Score; 64]; 6]; 2] = {
     table
 };
 
+/// Precomputed combined Texel-tuned material + PST table indexed by `[color][piece_type][square]`.
+pub(crate) const PSQT: [[[Score; 64]; 6]; 2] = {
+    use crate::eval_v2::{TUNED_EG, TUNED_MG};
+    let mut table = [[[Score::ZERO; 64]; 6]; 2];
+    let mut c = 0usize;
+    while c < 2 {
+        let mut pt = 0usize;
+        while pt < 6 {
+            let mat_mg = if pt < 5 { TUNED_MG[pt] } else { 0 };
+            let mat_eg = if pt < 5 { TUNED_EG[pt] } else { 0 };
+            let mut sq = 0usize;
+            while sq < 64 {
+                let rank = sq / 8;
+                let file = sq % 8;
+                let rel_r = if c == 0 { rank } else { 7 - rank };
+                let hf = if file < 4 { file } else { 7 - file };
+                let (pst_mg, pst_eg) = match pt {
+                    0 => {
+                        if rel_r >= 1 && rel_r <= 6 {
+                            let idx = 5 + (rel_r - 1) * 4 + hf;
+                            (TUNED_MG[idx], TUNED_EG[idx])
+                        } else {
+                            (0, 0)
+                        }
+                    }
+                    1 => {
+                        let idx = 29 + rel_r * 4 + hf;
+                        (TUNED_MG[idx], TUNED_EG[idx])
+                    }
+                    2 => {
+                        let idx = 61 + rel_r * 4 + hf;
+                        (TUNED_MG[idx], TUNED_EG[idx])
+                    }
+                    3 => {
+                        let idx = 93 + rel_r * 4 + hf;
+                        (TUNED_MG[idx], TUNED_EG[idx])
+                    }
+                    4 => {
+                        let idx = 125 + rel_r * 4 + hf;
+                        (TUNED_MG[idx], TUNED_EG[idx])
+                    }
+                    _ => {
+                        let idx = 157 + rel_r * 4 + hf;
+                        (TUNED_MG[idx], TUNED_EG[idx])
+                    }
+                };
+                table[c][pt][sq] = Score::new(mat_mg + pst_mg, mat_eg + pst_eg);
+                sq += 1;
+            }
+            pt += 1;
+        }
+        c += 1;
+    }
+    table
+};
+
+fn legacy_psqt_delta(board: &Board) -> Score {
+    let mut delta = Score::ZERO;
+    for color in Color::ALL {
+        let sign = if color == Color::White { 1 } else { -1 };
+        let ci = color.index();
+        for pt in PieceType::ALL {
+            let pti = pt.index();
+            for sq in board.pieces(color, pt) {
+                let leg = LEGACY_PSQT[ci][pti][sq.index()];
+                let cur = PSQT[ci][pti][sq.index()];
+                delta.mg += sign * (leg.mg - cur.mg);
+                delta.eg += sign * (leg.eg - cur.eg);
+            }
+        }
+    }
+    delta
+}
+
 #[inline]
-fn relative_rank(color: Color, sq: Square) -> u8 {
+pub(crate) fn relative_rank(color: Color, sq: Square) -> u8 {
     match color {
         Color::White => sq.rank(),
         Color::Black => 7 - sq.rank(),
@@ -382,16 +467,16 @@ fn relative_rank(color: Color, sq: Square) -> u8 {
 }
 
 #[inline]
-fn ranks_ahead_mask(color: Color, rank: u8) -> Bitboard {
+pub(crate) fn ranks_ahead_mask(color: Color, rank: u8) -> Bitboard {
     RANKS_AHEAD[color.index()][rank as usize]
 }
 
 #[inline]
-fn ranks_behind_or_equal_mask(color: Color, rank: u8) -> Bitboard {
+pub(crate) fn ranks_behind_or_equal_mask(color: Color, rank: u8) -> Bitboard {
     RANKS_BEHIND_EQ[color.index()][rank as usize]
 }
 
-fn pawn_attacks_all(pawns: Bitboard, color: Color) -> Bitboard {
+pub(crate) fn pawn_attacks_all(pawns: Bitboard, color: Color) -> Bitboard {
     match color {
         Color::White => pawns.north_east() | pawns.north_west(),
         Color::Black => pawns.south_east() | pawns.south_west(),
@@ -409,6 +494,12 @@ pub fn evaluate_with_config(board: &Board, config: &EvalConfig) -> i32 {
     let black_pawns = board.pieces(Color::Black, PieceType::Pawn);
     let (pawn_score, passed) = if white_pawns.is_empty() && black_pawns.is_empty() {
         (Score::ZERO, [Bitboard::EMPTY; 2])
+    } else if config.use_eval_v2 {
+        crate::eval_v2::evaluate_v2_pawn_structure(
+            white_pawns,
+            black_pawns,
+            config.use_connected_pawns,
+        )
     } else {
         evaluate_pawn_structure_both(white_pawns, black_pawns, config.use_connected_pawns)
     };
@@ -417,7 +508,8 @@ pub fn evaluate_with_config(board: &Board, config: &EvalConfig) -> i32 {
 
 /// Evaluates `board` using `pawn_table` to cache pure pawn-structure terms.
 pub fn evaluate_with_cache(board: &Board, config: &EvalConfig, pawn_table: &mut PawnTable) -> i32 {
-    let (pawn_score, passed) = pawn_table.probe_or_compute(board, config.use_connected_pawns);
+    let (pawn_score, passed) =
+        pawn_table.probe_or_compute(board, config.use_connected_pawns, config.use_eval_v2);
     evaluate_with_pawn_terms(board, config, pawn_score, passed)
 }
 
@@ -428,7 +520,12 @@ fn evaluate_with_pawn_terms(
     pawn_score: Score,
     passed: [Bitboard; 2],
 ) -> i32 {
-    let mut total = Score::new(board.psqt_mg(), board.psqt_eg()) + pawn_score;
+    if config.use_eval_v2 {
+        return crate::eval_v2::evaluate_v2_with_pawn_terms(board, config, pawn_score, passed);
+    }
+
+    let mut total =
+        Score::new(board.psqt_mg(), board.psqt_eg()) + legacy_psqt_delta(board) + pawn_score;
 
     for color in Color::ALL {
         let side_score = evaluate_side(board, color, passed[color.index()], config);
@@ -456,7 +553,7 @@ fn evaluate_with_pawn_terms(
 }
 
 /// Returns a percentage scaling factor (`10..=100`) for insufficient/drawish endgame imbalances.
-fn endgame_scale_factor(board: &Board, white_pov: i32, use_eval_scale_v2: bool) -> i32 {
+pub(crate) fn endgame_scale_factor(board: &Board, white_pov: i32, use_eval_scale_v2: bool) -> i32 {
     if white_pov == 0 {
         return 100;
     }
@@ -817,7 +914,7 @@ fn evaluate_side(
 }
 
 #[inline]
-fn non_pawn_material(board: &Board, color: Color) -> i32 {
+pub(crate) fn non_pawn_material(board: &Board, color: Color) -> i32 {
     (board.pieces(color, PieceType::Knight).count() * 320
         + board.pieces(color, PieceType::Bishop).count() * 330
         + board.pieces(color, PieceType::Rook).count() * 500
@@ -825,7 +922,7 @@ fn non_pawn_material(board: &Board, color: Color) -> i32 {
 }
 
 #[inline]
-fn chebyshev_distance(a: Square, b: Square) -> i32 {
+pub(crate) fn chebyshev_distance(a: Square, b: Square) -> i32 {
     let df = (a.file() as i32 - b.file() as i32).abs();
     let dr = (a.rank() as i32 - b.rank() as i32).abs();
     df.max(dr)
@@ -986,7 +1083,12 @@ fn evaluate_passer_dynamics(
     score
 }
 
-fn is_knight_outpost(sq: Square, color: Color, our_pawns: Bitboard, their_pawns: Bitboard) -> bool {
+pub(crate) fn is_knight_outpost(
+    sq: Square,
+    color: Color,
+    our_pawns: Bitboard,
+    their_pawns: Bitboard,
+) -> bool {
     let rel_rank = relative_rank(color, sq);
     if !(3..=5).contains(&rel_rank) {
         return false;
