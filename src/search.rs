@@ -238,13 +238,13 @@ impl TimeControl {
                 limits.binc_ms
             }
             .unwrap_or(0);
-            let panic_threshold = overhead.saturating_mul(2).max(100);
+            let panic_threshold = overhead.saturating_mul(5).max(180);
             let (soft_ms, hard_ms) = if use_adaptive {
                 if rem <= overhead {
                     (1, 1)
                 } else if rem < panic_threshold {
-                    let s = (safe_rem / 4).max(1);
-                    let h = (safe_rem / 2).max(s);
+                    let s = (safe_rem / 6).max(1);
+                    let h = (safe_rem / 3).max(s);
                     (s, h)
                 } else if let Some(mtg) = limits.movestogo {
                     let mtg_clamped = mtg.max(1) as u64;
@@ -1711,16 +1711,18 @@ mod tests {
         );
 
         let low_limits = SearchLimits {
-            wtime_ms: Some(105),
+            wtime_ms: Some(120),
             winc_ms: Some(100),
             move_overhead_ms: Some(30),
             ..Default::default()
         };
         let low_tc = TimeControl::build(&low_limits, Color::White, true, 40, 6);
-        let safe_rem = 105 - 30;
+        let safe_rem = 120 - 30;
         assert!(
-            low_tc.hard_limit.unwrap() <= Duration::from_millis((safe_rem * 3) / 5),
-            "adaptive hard limit must stay strictly below safe_rem in low time: {:?}",
+            low_tc.soft_limit.unwrap() <= Duration::from_millis(safe_rem / 6)
+                && low_tc.hard_limit.unwrap() <= Duration::from_millis(safe_rem / 3),
+            "adaptive panic limits must reserve low-time jitter buffer: soft={:?} hard={:?}",
+            low_tc.soft_limit,
             low_tc.hard_limit
         );
 
