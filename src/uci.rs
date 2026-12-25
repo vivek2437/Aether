@@ -89,6 +89,7 @@ pub fn run_uci_loop<R: BufRead, W: Write + Send + 'static>(mut reader: R, writer
                 send_line(&out, "option name ProgressSearch type check default true");
                 send_line(&out, "option name AdaptiveTime type check default true");
                 send_line(&out, "option name NmpGuard type check default true");
+                send_line(&out, "option name HistoryPlus type check default true");
                 send_line(&out, "uciok");
             }
             "isready" => {
@@ -251,6 +252,10 @@ fn handle_setoption(
     } else if opt_name.eq_ignore_ascii_case("nmpguard") {
         if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
             features.use_nmp_guard = val;
+        }
+    } else if opt_name.eq_ignore_ascii_case("historyplus") {
+        if let Some(val) = parse_uci_bool(tokens[vp + 1]) {
+            features.use_history_plus = val;
         }
     }
 }

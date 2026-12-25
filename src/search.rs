@@ -12,7 +12,8 @@ use crate::bitboard::RANKS;
 use crate::board::Board;
 use crate::chess_move::{Move, MoveList};
 use crate::constants::{
-    Color, PieceType, DRAW_SCORE, INF_SCORE, MATE_SCORE, MATE_THRESHOLD, MAX_PLY, PIECE_VALUES,
+    Color, Piece, PieceType, Square, DRAW_SCORE, INF_SCORE, MATE_SCORE, MATE_THRESHOLD, MAX_PLY,
+    PIECE_VALUES,
 };
 use crate::evaluation::{evaluate_with_cache, evaluate_with_config, EvalConfig, PawnTable};
 use crate::movegen::{generate_legal, generate_legal_tactical};
@@ -20,6 +21,9 @@ use crate::see::see_ge;
 use crate::transposition::{Bound, TranspositionTable};
 
 const MAX_HISTORY: i32 = 16_384;
+const MAX_CONT_HISTORY: i32 = 8_192;
+const CONT_SLOTS: usize = 12 * 64;
+const CONT_ROW: usize = 64;
 
 /// Precomputes a deterministic logarithmic Late Move Reduction table indexed by `[depth][move_idx]`.
 fn lmr_table() -> &'static [[u8; 64]; 64] {
@@ -82,6 +86,7 @@ pub struct SearchFeatures {
     pub use_progress_search: bool,
     pub use_adaptive_time: bool,
     pub use_nmp_guard: bool,
+    pub use_history_plus: bool,
 }
 
 impl Default for SearchFeatures {
@@ -116,6 +121,7 @@ impl SearchFeatures {
             use_progress_search: enabled,
             use_adaptive_time: enabled,
             use_nmp_guard: enabled,
+            use_history_plus: enabled,
         }
     }
     /// Minimal pure alpha-beta baseline (fixed-depth / iterative deepening only).
@@ -343,8 +349,10 @@ pub struct Searcher {
     aborted: bool,
     killers: [[Move; 2]; MAX_PLY],
     history: [[[i32; 64]; 64]; 2],
+    cont_history: Box<[i16]>,
     countermoves: [[[Move; 64]; 64]; 2],
     last_move: [Move; MAX_PLY],
+    last_piece: [Option<Piece>; MAX_PLY],
     eval_stack: [i32; MAX_PLY],
     pv_table: [[Move; MAX_PLY]; MAX_PLY],
     pv_len: [usize; MAX_PLY],
@@ -371,8 +379,10 @@ impl Searcher {
             aborted: false,
             killers: [[Move::NONE; 2]; MAX_PLY],
             history: [[[0i32; 64]; 64]; 2],
+            cont_history: vec![0i16; CONT_SLOTS * CONT_ROW].into_boxed_slice(),
             countermoves: [[[Move::NONE; 64]; 64]; 2],
             last_move: [Move::NONE; MAX_PLY],
+            last_piece: [None; MAX_PLY],
             eval_stack: [INF_SCORE; MAX_PLY],
             pv_table: [[Move::NONE; MAX_PLY]; MAX_PLY],
             pv_len: [0; MAX_PLY],
@@ -385,8 +395,10 @@ impl Searcher {
     pub fn clear(&mut self) {
         self.killers = [[Move::NONE; 2]; MAX_PLY];
         self.history = [[[0i32; 64]; 64]; 2];
+        self.cont_history.fill(0);
         self.countermoves = [[[Move::NONE; 64]; 64]; 2];
         self.last_move = [Move::NONE; MAX_PLY];
+        self.last_piece = [None; MAX_PLY];
         self.pawn_table.clear();
     }
 
@@ -419,6 +431,7 @@ impl Searcher {
         self.aborted = false;
         self.killers = [[Move::NONE; 2]; MAX_PLY];
         self.last_move = [Move::NONE; MAX_PLY];
+        self.last_piece = [None; MAX_PLY];
         self.eval_stack = [INF_SCORE; MAX_PLY];
         for color_tbl in &mut self.history {
             for from_tbl in color_tbl {
@@ -785,6 +798,7 @@ impl Searcher {
             };
             let r = base_r + extra_r;
             self.last_move[ply] = Move::NONE;
+            self.last_piece[ply] = None;
             board.make_null_move();
             let null_score = -self.negamax(
                 board,
@@ -863,6 +877,8 @@ impl Searcher {
             lmp_base
         };
         let mut quiets_tried = 0usize;
+        let mut quiets_searched = [Move::NONE; 64];
+        let mut quiets_searched_cnt = 0usize;
 
         for idx in 0..moves.len() {
             if self.features.use_ordering || tt_move.is_some() {
@@ -912,6 +928,7 @@ impl Searcher {
             let child_depth = depth - 1 + move_ext;
 
             let is_quiet = !mv.is_tactical();
+            let moved_pc = board.piece_on(mv.from_sq());
             let push_rank = pawn_push_rel_rank(board, mv);
             let adv_pawn = self.features.use_adv_pawn_guard && push_rank.is_some_and(|r| r >= 5);
             let progress_push = self.features.use_progress_search
@@ -935,7 +952,12 @@ impl Searcher {
                 board.unmake_move(mv);
                 continue;
             }
+            if is_quiet && quiets_searched_cnt < quiets_searched.len() {
+                quiets_searched[quiets_searched_cnt] = mv;
+                quiets_searched_cnt += 1;
+            }
             self.last_move[ply] = mv;
+            self.last_piece[ply] = moved_pc;
             let score = self.search_child(
                 board,
                 tt,
@@ -971,7 +993,13 @@ impl Searcher {
                         if self.features.use_ordering && !mv.is_tactical() {
                             self.record_killer(ply, mv);
                             let side = board.side_to_move();
-                            self.record_history(side, mv, depth as i32);
+                            self.record_quiet_cutoff(
+                                side,
+                                mv,
+                                ply,
+                                depth as i32,
+                                &quiets_searched[..quiets_searched_cnt],
+                            );
                             if self.features.use_countermove && ply >= 1 {
                                 let prev = self.last_move[ply - 1];
                                 if prev.is_some() {
@@ -1057,8 +1085,18 @@ impl Searcher {
                     r -= 1;
                 }
                 let mover_side = (!board.side_to_move()).index();
-                let hist = self.history[mover_side][mv.from_sq().index()][mv.to_sq().index()];
-                r -= (hist / 4_500).clamp(-1, 1);
+                let main_hist = self.history[mover_side][mv.from_sq().index()][mv.to_sq().index()];
+                let hist = if self.features.use_history_plus {
+                    main_hist + self.cont_history_score(mv.to_sq(), ply)
+                } else {
+                    main_hist
+                };
+                let div = if self.features.use_history_plus {
+                    5_500
+                } else {
+                    4_500
+                };
+                r -= (hist / div).clamp(-1, 1);
                 let max_red = child_depth.saturating_sub(1) as i32;
                 let final_r = r.clamp(0, max_red) as u8;
                 reduced = child_depth.saturating_sub(final_r);
@@ -1309,10 +1347,81 @@ impl Searcher {
         }
     }
 
-    fn record_history(&mut self, side: Color, mv: Move, depth: i32) {
+    #[inline]
+    fn cont_key(piece: Piece, sq: Square) -> usize {
+        piece.index() * 64 + sq.index()
+    }
+
+    #[inline]
+    fn update_signed_history(entry: &mut i32, delta: i32, limit: i32) {
+        let clamped = delta.clamp(-limit, limit);
+        *entry += clamped - (*entry * clamped.abs()) / limit;
+    }
+
+    fn cont_history_score(&self, to: Square, ply: usize) -> i32 {
+        let cur = to.index();
+        let mut total = 0i32;
+        for back in [1usize, 2usize] {
+            if ply >= back {
+                if let Some(prev_pc) = self.last_piece[ply - back] {
+                    let prev_mv = self.last_move[ply - back];
+                    if prev_mv.is_some() {
+                        let pk = Self::cont_key(prev_pc, prev_mv.to_sq());
+                        total += self.cont_history[pk * CONT_ROW + cur] as i32;
+                    }
+                }
+            }
+        }
+        total
+    }
+
+    fn update_cont_history(&mut self, to: Square, ply: usize, delta: i32) {
+        let cur = to.index();
+        let clamped = delta.clamp(-MAX_CONT_HISTORY, MAX_CONT_HISTORY);
+        for back in [1usize, 2usize] {
+            if ply >= back {
+                if let Some(prev_pc) = self.last_piece[ply - back] {
+                    let prev_mv = self.last_move[ply - back];
+                    if prev_mv.is_some() {
+                        let pk = Self::cont_key(prev_pc, prev_mv.to_sq());
+                        let slot = &mut self.cont_history[pk * CONT_ROW + cur];
+                        let mut val = *slot as i32;
+                        Self::update_signed_history(&mut val, clamped, MAX_CONT_HISTORY);
+                        *slot = val as i16;
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_quiet_cutoff(
+        &mut self,
+        side: Color,
+        mv: Move,
+        ply: usize,
+        depth: i32,
+        quiets_searched: &[Move],
+    ) {
         let bonus = (depth * depth).min(400);
-        let entry = &mut self.history[side.index()][mv.from_sq().index()][mv.to_sq().index()];
-        *entry += bonus - (*entry * bonus) / MAX_HISTORY;
+        Self::update_signed_history(
+            &mut self.history[side.index()][mv.from_sq().index()][mv.to_sq().index()],
+            bonus,
+            MAX_HISTORY,
+        );
+        if self.features.use_history_plus {
+            self.update_cont_history(mv.to_sq(), ply, bonus);
+            for &qmv in quiets_searched {
+                if qmv == mv {
+                    continue;
+                }
+                Self::update_signed_history(
+                    &mut self.history[side.index()][qmv.from_sq().index()][qmv.to_sq().index()],
+                    -bonus,
+                    MAX_HISTORY,
+                );
+                self.update_cont_history(qmv.to_sq(), ply, -bonus);
+            }
+        }
     }
 
     fn score_moves(
@@ -1398,6 +1507,11 @@ impl Searcher {
                 } else {
                     Move::NONE
                 };
+                let cont_bonus = if self.features.use_history_plus {
+                    self.cont_history_score(mv.to_sq(), ply)
+                } else {
+                    0
+                };
                 let progress_bonus = if self.features.use_progress_search
                     && board.raw_game_phase() <= 10
                     && pawn_push_rel_rank(board, mv).is_some_and(|r| r >= 5)
@@ -1413,7 +1527,9 @@ impl Searcher {
                 } else if counter.is_some() && mv == counter {
                     35_000
                 } else {
-                    self.history[side][mv.from_sq().index()][mv.to_sq().index()] + progress_bonus
+                    self.history[side][mv.from_sq().index()][mv.to_sq().index()]
+                        + cont_bonus
+                        + progress_bonus
                 };
             }
             scores[i] = s;
@@ -1658,5 +1774,38 @@ mod tests {
         off.score_moves(&board, &moves, &mut off_scores, Move::NONE, 0);
         assert!(on_scores[push_idx] > on_scores[rook_idx]);
         assert!(on_scores[push_idx] > off_scores[push_idx]);
+    }
+
+    #[test]
+    fn history_plus_applies_malus_and_continuation_history() {
+        crate::bitboard::init_tables();
+        let board = Board::startpos();
+        let prev_mv = crate::movegen::parse_uci_move(&board, "e2e4").unwrap();
+        let mut after_e4 = board.clone();
+        after_e4.make_move(prev_mv);
+        let good_mv = crate::movegen::parse_uci_move(&after_e4, "e7e5").unwrap();
+        let bad_mv = crate::movegen::parse_uci_move(&after_e4, "a7a6").unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut searcher = Searcher::new(stop);
+        searcher.last_move[0] = prev_mv;
+        searcher.last_piece[0] = Some(Piece::WhitePawn);
+
+        searcher.record_quiet_cutoff(Color::Black, good_mv, 1, 6, &[bad_mv, good_mv]);
+
+        let good_hist = searcher.history[Color::Black.index()][good_mv.from_sq().index()]
+            [good_mv.to_sq().index()];
+        let bad_hist = searcher.history[Color::Black.index()][bad_mv.from_sq().index()]
+            [bad_mv.to_sq().index()];
+        assert!(good_hist > 0);
+        assert!(bad_hist < 0, "failed quiet must receive negative malus");
+        assert!(
+            searcher.cont_history_score(good_mv.to_sq(), 1) > 0,
+            "cutoff move should populate positive 1-ply continuation history"
+        );
+        assert!(
+            searcher.cont_history_score(bad_mv.to_sq(), 1) < 0,
+            "failed quiet should receive negative 1-ply continuation history"
+        );
     }
 }
