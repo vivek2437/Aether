@@ -301,7 +301,7 @@ fn uci_piped_finite_go_then_quit_completes_search() {
     let output = child.wait_with_output().expect("wait child");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("id name Aether 0.2.0"));
+    assert!(stdout.contains("id name Aether 0.3.0"));
     assert!(stdout.contains("info depth 6 "));
     let best = stdout
         .lines()

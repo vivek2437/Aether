@@ -172,3 +172,43 @@ cutechess-cli.exe `
     - Binary: `dist/aether-0.2.0-windows-x86_64.exe` (`SHA-256: E6768C913AD10DD96528A4A963BF822AEFFD6E40DD9526A398601270394016DF`)
     - Match PGN: `aether-0.2.0-vs-0.1.0-nodes60k-120games.pgn` (`SHA-256: 947846E372895C04536149731AB06B90C6DE0FBE4F5B192E8A7B93103BDCB783`)
   - **Release Scope Note:** Shipped as an endgame-conversion release (`38/42` wins vs. `26/42` on `winning.epd`, `26/26` baseline preserved); overall strength vs. `v0.1.0` in normal play is statistically unchanged (`+35 =57 -28` at `nodes=60000`, Wilson 95% CI `[44.03%, 61.62%]`; an unbooked `85`-game `120+0.1` Cute Chess run in `new.pgn` with `0` book plies and `70/85` games repeating one `C65` Ruy Lopez line scored `+13 =54 -18` [`47.06%`] with `0` forfeits/crashes).
+
+---
+
+## v0.3.0 Search, Time Management & Texel Tuning Log (2026-12-24 .. 2026-12-26)
+
+- **Baseline (`v0.2.0`, commit `ac10e85`):** `bench 6 = 136,282` nodes, `bench 8 = 544,089` nodes.
+
+*(All internal clocked matches below ran in the scratch `uci_arena` runner at `Hash=16` MB, `1` thread, paired openings, no adjudication.)*
+
+| # | Experiment / Commit | UCI Option | Key Metrics / Internal A/B Result | Decision |
+|---|---|---|---|---|
+| 1 | `AdaptiveTime` (`6e69aed`) | `AdaptiveTime` | Phase-aware clock allocation and opening/endgame pacing (`tc` validation) | **KEEP** |
+| 2 | `NmpGuard` (`92805a2`) | `NmpGuard` | Static-eval NMP guard + dynamic `R` + verification (`bench 6 = 135,629`, **`+27.0` Elo** over `400` games) | **KEEP** |
+| 3 | `HistoryPlus` (`5d1dcd7`) | `HistoryPlus` | `96` KB continuation history + quiet malus (`bench 6 = 123,374`, **`+37.5` Elo** over `400` games) | **KEEP** |
+| 4 | `Razoring` (abandoned) | — | `depth <= 2` razoring: `50.42%` over `480` clocked games (noise) | **REVERT** |
+| 5 | `SeePruning` (`331adbf`) | `SeePruning` | Non-PV `depth <= 7` (`-20*d^2` quiet / `-90*d` tactical): **`54.58%`** (`+31.9` Elo, `240`g `nodes:60000`) & **`55.31%`** (`+37.1` Elo, `160`g `tc:2500+30`, `0` forfeits) | **KEEP** |
+| 6 | `ProbCut` (abandoned) | — | `49.79%` over `240` `nodes:60000` games | **REVERT** |
+| 7 | `Stage 2 Cumulative` (`331adbf`) | `AdaptiveTime`..`SeePruning` | vs. `v0.2.0` (`400`g, `tc:2500+30`): **`+144 =148 -108`** (**`54.50%`**, **`+31.4` Elo**, Wilson `[49.60%, 59.31%]`, `0` forfeits) | **MILESTONE** |
+| 8 | `EvalScaleV2` (`bc965a4`, Stage 3A) | `EvalScaleV2` | Drawish endgame scaling, `hmc >= 40` decay, blockaded passer & rook-behind-passer (`bench 6 = 112,868`, `winning.epd = 35W 6D 1L`; `240`g A/B **`+74 =106 -60`**, `52.92%`, **`+20.3` Elo**, `0` forfeits) | **KEEP** |
+| 9 | `EvalV2` (`b712f21`, Stage 3B) | `EvalV2` | `304` `(mg, eg)` linear features Texel-tuned (`K = 0.9867`) on `88,549` self-play + `90,712` match PGN quiet positions (Val MSE `0.08503 -> 0.08236`, held-out `new.pgn` MSE `0.13258 -> 0.11996`; `bench 6 = 111,193`, `winning.epd = 37W 5D 0L`; `240`g A/B **`+113 =67 -60`**, `61.04%`, **`+78.0` Elo `[+33.1, +123.0]`**, `0` forfeits) | **KEEP** |
+| 10 | Low-time panic buffer (`6f09e87`) | `AdaptiveTime` | Pre-fix `b712f21` scored `+136 =62 -42` (`+143.8` Elo) with `1` forfeit (`Round 7` `<100ms`); widening `panic_threshold` to `overhead.saturating_mul(5).max(180)` (`(safe_rem/6, safe_rem/3)`) eliminated forfeits (`0` across `340` clocked internal + `120` gauntlet games) | **KEEP** |
+
+- **External Cute Chess Stage 2 Diagnostics (`2026-12-25`, `new.pgn`):**
+  - `60+0.1` 5-engine Round-Robin (`100` finished games, `0` forfeits): `Stage 2` `47.50%` (`+13 =12 -15`) vs. `v0.2.0` `31.25%` (`+7 =11 -22`).
+  - `120+0.1` 4-opponent Gauntlet (`98` finished / `94` clean non-stall after `4` Round 19–20 machine-stall forfeits): `Stage 2` **`50.00%`** clean (`+34 =26 -34`, `+154.1` Elo vs. `v0.2.0`), anchored estimate `2703.6` (`47` games, `[2612.7, 2787.3]`), exposing `+9.08` endgame eval hallucinations (`10` fifty-move draws, `1` stalemate) resolved by Stage 3.
+
+- **Final `v0.3.0` Release Verification (`6f09e87` + `0.3.0` version/doc bump):**
+  - **Unit, Integration & Perft:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (`55` active tests passed: `26` lib, `2` conversion, `9` move_generation, `8` shallow perft, `6` search, `4` uci; `9` `#[ignore]`d harness/heavy suites skipped), and release `perft` `6/6` passed (`2.26s`; `perft 6` single run `119,060,324` nodes in `1.016s`, `117,182,451 nps`).
+  - **Bench Signature (`bench 6`, 3x):** **`111,193`** deterministic nodes (`90.08%` first-move cutoff, `23.04%` TT hit rate); NPS: `1,618,273`, `1,640,113`, `1,540,910` (median **`1,618,273 nps`**).
+  - **Bench Signature (`bench 8`, 3x):** **`400,979`** deterministic nodes (`89.60%` first-move cutoff, `21.86%` TT hit rate); NPS: `1,066,329`, `1,259,222`, `1,325,587` (median **`1,259,222 nps`**).
+  - **EPDs:** `tactical_suite.epd` (`80ms`): **`11/12`** solved; `tests/conversion/winning.epd` (`60,000` nodes self-play): **`37W 5D 0L`**.
+  - **Clocked Head-to-Head (`6f09e87` Stage 3 build vs. `v0.2.0` [`ac10e85`], `Hash=16` MB, `1` thread):**
+    - `tc:2500+30` (`240` games): **`+147 =55 -38`** (**`72.71%`**, **`+170.2` Elo `[+121.0, +219.4]`**, `0` forfeits).
+    - **2027-WCETC** `tc:9000+100` (`100` games): **`+57 =25 -18`** (**`69.50%`**, **`+143.1` Elo `[+69.7, +216.5]`**, `0` forfeits).
+  - **External `120+0.1` Cute Chess Gauntlet (`2026-12-25` `40g` + `2026-12-26` `80g`, `120` games, `Hash=64` MB, `concurrency=4`, `4–12` book plies):**
+    - Combined: **`+61 =26 -33`** (**`61.67%`**, Wilson 95% CI `[52.73%, 69.88%]`, **`0` forfeits/crashes**): vs. `aether-0.2.0` `+16 =8 -6` (`66.67%`), vs. `K2 0.99` (`2713`) `+12 =11 -7` (`58.33%`), vs. `Lux 5.0` (`2814`) `+15 =3 -12` (`55.00%`), vs. `Stockfish` (`UCI_LimitStrength`) `+18 =4 -8` (`66.67%`).
+    - Anchored estimate *(my own estimate, anchored to CCRL 40/15 ratings as supplied, not a CCRL rating; Stockfish excluded)*: **`2811.1`**, `10,000`-rep bootstrap 95% CI **`[2733.9, 2893.1]`** (`Lux 5.0` alone `2848.9`, `K2 0.99` alone `2771.5`) over `60` anchor games.
+  - **Release Assets (`v0.3.0`, gitignored locally):**
+    - Binary: `dist/aether-0.3.0-windows-x86_64.exe` (`SHA-256: 091F70AAD0D525014E03D5C81BCFD8FD219B29364590A9EBB60D7B01E8A1FF96`)
+    - Gauntlet PGN: `dist/aether-0.3.0-anchor-gauntlet-120p0.1-120games.pgn` (`SHA-256: 98E159F48C4F17DD15C1C5E6C73A36791B49317AB0C6FEC78AB90535D3DFDAED`)

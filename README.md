@@ -18,22 +18,22 @@
 - **Hashing & Draw Rules**
   - Compile-time deterministic full and pawn-only Zobrist keys updated incrementally in `make_move` / `unmake_move` and `make_null_move`
   - Threefold repetition within the reversible move window, fifty-move rule, and insufficient material (`K vs K`, `K+minor vs K`, same-colored bishops)
-- **Tapered Evaluation**
+- **Tapered Evaluation (`evaluation.rs` & `eval_v2.rs`)**
   - `Evaluator` trait boundary (`ClassicalEvaluator`) cleanly separating search from static evaluation
   - 24-phase midgame/endgame interpolation with a 256 KB `PawnTable` cache
-  - Piece-square tables, pawn structure (doubled, isolated, backward), rank-scaled passed pawns, bishop pair, safe piece mobility, king safety (pawn shield, open files, multi-attacker danger), center control, rooks on open/semi-open files & 7th rank, knight outposts, endgame king activity & mop-up, and drawish-ending scaling (`K+N+N`, opposite-colored bishops, minor pawnless endgames)
-  - Verified color-flipped mirror symmetry
+  - Texel-tuned `EvalV2` (`304` linear `(mg, eg)` features: material, symmetric PSTs, pawn structure, passed/blockaded pawns, rook-behind-passer, piece threats, bishop pair/bad bishop, outposts, pawn/king safety, and piece mobility curves)
+  - Drawish endgame scaling (`EvalScaleV2`: `K+R+P vs K+R`, single-flank rook endings, OCB + Rook, `K+minor+P vs K+minor`, minor + `<=2P` vs Rook, `hmc >= 40` decay), conversion mop-up (`ConversionTerms`), and verified color-flipped mirror symmetry
 - **Search**
   - Iterative deepening with Principal Variation Search (PVS), aspiration windows, mate-distance pruning, in-tree repetition/50-move draws, and triangular PV tracking
   - 4-entry cache-line-bucketed Transposition Table (`Lemire` indexing) with depth/age replacement, ply-adjusted mate scores, `Hash` (`1..256` MB, default `64` MB), and `Clear Hash`
   - Quiescence search with stand-pat, delta pruning, `SEE >= 0` capture filtering, depth-0 TT probing, and full check evasions
   - Static Exchange Evaluation (`SEE`) with sliding-piece x-ray battery discovery and O(1) trivial-capture fast paths
-  - Staged move ordering: TT move, `SEE >= 0` MVV-LVA captures, promotions, 2 killers per ply, countermoves, gravity/aging history heuristic, and `SEE < 0` captures
-  - Null-move pruning (non-pawn zugzwang guard), Reverse Futility Pruning (`improving` aware), Quiet Futility Pruning, Late Move Pruning, logarithmic LMR (`OnceLock` table), check extensions, Internal Iterative Reductions, advancing passed-pawn guards, and Singular Extensions (with isolated excluded-move TT probing)
-  - Responsive time control (`movetime`, `wtime/btime/winc/binc/movestogo`, `depth`, `nodes`, `infinite`, `Move Overhead`) with ~2048-node atomic `stop` polling
+  - Staged move ordering: TT move, `SEE >= 0` MVV-LVA captures, promotions, 2 killers per ply, countermoves, 96 KB continuation history + quiet malus (`HistoryPlus`), and `SEE < 0` captures
+  - Static-eval-guarded Null-Move Pruning with dynamic `R` and verification (`NmpGuard`), Reverse Futility Pruning (`improving` aware), Quiet Futility Pruning, Late Move Pruning, main-search non-PV SEE pruning (`depth <= 7`, `SeePruning`), logarithmic LMR (`OnceLock` table), check extensions, Internal Iterative Reductions, advancing passed-pawn guards (`ProgressSearch`), and Singular Extensions (with isolated excluded-move TT probing)
+  - Phase-aware `AdaptiveTime` management (`movetime`, `wtime/btime/winc/binc/movestogo`, `depth`, `nodes`, `infinite`, `Move Overhead`) with widened low-time panic buffer (`180 ms` threshold) and ~2048-node atomic `stop` polling
 - **UCI Protocol & CLI**
   - Asynchronous search thread so `isready` and `stop` respond without waiting for search completion
-  - `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption name Hash|Clear Hash|Move Overhead`, and debug `d`
+  - `uci`, `isready`, `ucinewgame`, `position`, `go`, `stop`, `quit`, `setoption name Hash|Clear Hash|Move Overhead|...`, and debug `d`
   - Built-in CLI `perft`, `divide`, deterministic 18-position `bench`, and `epd <file> <movetime_ms>` tactical runner
 
 ---
@@ -67,7 +67,13 @@
 |   evaluation.rs    |  |     movegen.rs     |    |      board.rs      |
 | (Evaluator trait,  |  | (legal, pseudo,    |--->| (bitboards, FEN,   |
 |  PawnTable, MG/EG) |  |  tactical, perft)  |    |  make/unmake, draw)|
-+--------------------+  +---------+----------+    +----+----+----+-----+
++---------+----------+  +---------+----------+    +----+----+----+-----+
+          |
++---------v----------+
+|     eval_v2.rs     |
+| (Texel 304 feats & |
+|  trace accumulator)|
++--------------------+
                                   |                    |    |    |
                          +--------v--------------------v+   |    |
                          |           move.rs            |   |    |
@@ -129,20 +135,32 @@ Run modes:
 
 - `uci` — prints engine identity and options, then `uciok`:
   ```text
-  id name Aether 0.2.0
+  id name Aether 0.3.0
   id author Aether Contributors
   option name Hash type spin default 64 min 1 max 256
   option name Clear Hash type button
   option name Move Overhead type spin default 30 min 0 max 1000
   option name ConversionTerms type check default true
   option name ProgressSearch type check default true
+  option name AdaptiveTime type check default true
+  option name NmpGuard type check default true
+  option name HistoryPlus type check default true
+  option name SeePruning type check default true
+  option name EvalScaleV2 type check default true
+  option name EvalV2 type check default true
   uciok
   ```
   - `Hash`: transposition table size in MB (`1..256`, default `64`).
   - `Clear Hash`: immediately wipes all transposition table entries and resets table generation age.
   - `Move Overhead`: safety margin in milliseconds (`0..1000`, default `30`) reserved from remaining clock time on each search to cover IPC/thread scheduling latency.
   - `ConversionTerms`: enables endgame conversion evaluation terms (`K+B+N` bishop-color corner mop-up, bare-king/pawnless mop-up, and pawn-only rule-of-the-square + king-ahead bonuses; default `true`).
-  - `ProgressSearch`: enables endgame-gated (`raw_game_phase <= 10`) ordering bonus (`+1,500`) and LMR reduction (`-1`) for 6th/7th-rank quiet pawn advances (default `true`). Setting both `ConversionTerms` and `ProgressSearch` to `false` reproduces `v0.1.0` evaluation and search behavior.
+  - `ProgressSearch`: enables endgame-gated (`raw_game_phase <= 10`) ordering bonus (`+1,500`) and LMR reduction (`-1`) for 6th/7th-rank quiet pawn advances (default `true`).
+  - `AdaptiveTime`: enables game-phase time pacing and tightened low-time panic buffering (`default true`).
+  - `NmpGuard`: enables static-eval-guarded null-move pruning with dynamic `R` and verification search (`default true`).
+  - `HistoryPlus`: enables 96 KB continuation history and quiet move malus (`default true`).
+  - `SeePruning`: enables main-search SEE pruning for non-PV nodes at `depth <= 7` (`default true`).
+  - `EvalScaleV2`: enables drawish endgame scaling (`K+R+P vs K+R`, single-flank `KR`, minor vs Rook, halfmove-clock decay), blockaded passer penalties, and rook-behind-passer terms (`default true`).
+  - `EvalV2`: enables Texel-tuned `EvalV2` weights, threats, mobility, and king-safety terms (`default true`; set `EvalV2=false` / `EvalScaleV2=false` plus search toggles `false` for `v0.2.0` ablation).
 - `isready` — responds `readyok` immediately (even during `go infinite`)
 - `ucinewgame` — clears transposition table, killers, countermoves, pawn cache, and history heuristics
 - `setoption name Hash value <MB>` — resizes the transposition table (`1..256` MB)
@@ -251,6 +269,27 @@ fastchess \
 
 ## Match Results (unrated)
 
+### v0.3.0 Gauntlet & Head-to-Head Verification (`vs. v0.2.0`, `K2 0.99`, `Lux 5.0`, `Stockfish`)
+
+- **Internal Clocked Verification (`v0.3.0` pre-bump build `6f09e87` vs. `v0.2.0` [`ac10e85`], internal `uci_arena` runner, `Hash=16` MB, `1` thread, paired openings, no adjudication):**
+  - **`tc:2500+30` (`120` paired openings = `240` games):** **`+147 =55 -38`** (**`72.71%`**, Wilson 95% CI `[66.75%, 77.95%]`; Elo diff **`+170.2`**, 95% CI `[+121.0, +219.4]`; White `+80 =26 -14`, Black `+67 =29 -24`; `185` checkmates, `38` repetitions, `10` fifty-move draws, `7` insufficient material, **`0` forfeits**).
+  - **2027-WCETC Simulation (`tc:9000+100`, `50` paired openings = `100` games):** **`+57 =25 -18`** (**`69.50%`**, Wilson 95% CI `[59.89%, 77.66%]`; Elo diff **`+143.1`**, 95% CI `[+69.7, +216.5]`; White `+28 =12 -10`, Black `+29 =13 -8`; `75` checkmates, `15` repetitions, `5` fifty-move draws, `3` insufficient material, `1` stalemate, `1` max-plies cap, **`0` forfeits**).
+- **External `120+0.1` Cute Chess Gauntlet (`120` games across `2026-12-25` [`40` games] and `2026-12-26` [`80` games], `aether-0.3.0-stage3-windows-x86_64` [`6f09e87`, identical search/eval to `v0.3.0`]):**
+  - **Conditions:** `120+0.1`, `1` thread per engine, `Hash=64` MB (`Move Overhead=30` ms), `concurrency=4`, pondering off, no adjudication, `4–12` `{book}` plies (`29` distinct `[Opening]` names, `75` distinct 8-ply lines), Windows 11, Intel Core i5-11400H, 8 GB RAM, **`0` forfeits or crashes**.
+
+| Opponent | Rating reference | Games | W | D | L | Score | Elo Diff |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`aether-0.2.0`** | Previous Aether release (`ac10e85`) | 30 | 16 | 8 | 6 | **66.7%** | **+120.4** |
+| **`K2 0.99` (`k2_099`)** | CCRL 40/15: `2713` (as supplied) | 30 | 12 | 11 | 7 | **58.3%** | **+58.5** |
+| **`Lux 5.0` (`an`)** | CCRL 40/15: `2814` (as supplied) | 30 | 15 | 3 | 12 | **55.0%** | **+34.9** |
+| **`Stockfish`** | not a rating (`UCI_LimitStrength`) | 30 | 18 | 4 | 8 | **66.7%** | **+120.4** |
+| **Combined (`v0.3.0 Stage 3`)** | — | **120** | **61** | **26** | **33** | **61.7%** | — |
+
+  - **Match Breakdown (`120` games):** `61.67%` (Wilson 95% CI `[52.73%, 69.88%]`); White `+34 =10 -16` (`65.0%`), Black `+27 =16 -17` (`58.3%`); `94` checkmates (`51` White, `43` Black), `11` threefold repetitions, `8` fifty-move draws, `6` insufficient material, `1` stalemate, **`0` forfeits or crashes**; median Aether depth `15` (`0.61s`/move).
+  - **Anchored Estimate (`v0.3.0`):** *My own estimate, anchored to CCRL 40/15 ratings as supplied (`K2 0.99 = 2713 +/-11`, `Lux 5.0 = 2814 +/-16`), not a CCRL rating (`Stockfish` excluded):* **`2811`** (`2811.1`), `10,000`-rep stratified bootstrap 95% interval **`2734` to `2893`** (`2733.9`–`2893.1`; `Lux 5.0` alone **`2849`**, `K2 0.99` alone **`2771`**) over `60` anchor games (`30` per anchor).
+  - **Caveats:** `30` games per anchor (`40` + `80` across two sessions), `120+0.1` blitz TC and laptop `concurrency=4` differ from CCRL 40/15 conditions, `K2 0.99` is 32-bit while `Lux 5.0` is 64-bit, and supplied anchor error bars are not propagated — rough estimate only, **not** a CCRL rating.
+  - **Release PGN asset (`v0.3.0`):** `aether-0.3.0-anchor-gauntlet-120p0.1-120games.pgn` (`SHA-256: 98E159F48C4F17DD15C1C5E6C73A36791B49317AB0C6FEC78AB90535D3DFDAED`).
+
 ### v0.1.0 Anchor Gauntlet (`123` games, `120+0.1`)
 
 - **Build & Hardware:** `Aether 0.1.0` (`target/release/aether.exe`, commit `d47f953` / `v0.1.0` release binary, `SHA-256: 9ca2f67ab74b35709ecfeadf31e851cb1e55cfbba5cfa3926b2edd989997c40c`; no source code changes between `d47f953` and the two gauntlet sessions), `1` thread, `Hash=64` MB (`Move Overhead=30` ms default), Windows 11, Intel Core i5-11400H, 8 GB RAM.
@@ -354,10 +393,12 @@ cargo test --release --test ab_tuning -- --ignored --nocapture
 
 All measurements below were run on the `cargo build --release` binary (portable x86-64, no `target-cpu=native`):
 
-- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly (all 6 passed in `1.99s` on `v0.2.0` [`7cabb79`]).
-- **`aether perft 6`:** `v0.2.0` single run `119,060,324` nodes in `0.818s` (`145,559,611 nps`); `v0.1.0` 3x baseline: `130,551,220` (`0.912s`), `117,155,031` (`1.016s`), `126,094,666` (`0.944s`) — median **`126,094,666 nps`**.
-- **`aether bench` (`v0.2.0`, default depth 6, 18 positions, 3x runs):** **`136,282`** deterministic total nodes (`88.68%` first-move cutoff, `21.64%` TT hit rate); runs: `1,824,652` (`0.075s`), `2,045,708` (`0.067s`), `1,877,423` (`0.073s`) — median **`1,877,423 nps`**. (`bench 8`: `544,089` nodes, `90.06%` cutoff, `21.12%` TT hit rate, median `1,589,900 nps`.)
-  - *Change from `v0.1.0` (`137,841` nodes):* Endgame conversion mop-up/pawnless scaling (`ConversionTerms`) and 6th/7th-rank endgame pawn ordering & LMR reductions (`ProgressSearch`) sharpen search cutoffs in winning endgame positions within the bench suite.
+- **All 6 reference perft positions** (`Startpos` d6 = `119,060,324`, `Kiwipete` d5 = `193,690,690`, `Position 3` d6 = `11,030,083`, `Position 4` d5 = `15,833,292`, `Position 5` d5 = `89,941,194`, `Position 6` d5 = `164,075,551`) match exactly (all 6 passed in `2.26s` on `v0.3.0`).
+- **`aether perft 6` (`v0.3.0`):** `119,060,324` nodes in `1.016s` (`117,182,451 nps`).
+- **`aether bench` (`v0.3.0`, default depth 6, 18 positions, 3x runs):** **`111,193`** deterministic total nodes (`90.08%` first-move cutoff, `23.04%` TT hit rate); runs: `1,618,273` (`0.069s`), `1,640,113` (`0.068s`), `1,540,910` (`0.072s`) — median **`1,618,273 nps`**. (`bench 8` 3x: **`400,979`** nodes, `89.60%` cutoff, `21.86%` TT hit rate; runs: `1,066,329` [`0.376s`], `1,259,222` [`0.318s`], `1,325,587` [`0.302s`] — median **`1,259,222 nps`**.)
+  - *Lineage:* `v0.1.0` (`137,841` nodes @ d6) → `v0.2.0` (`136,282` nodes @ d6 / `544,089` @ d8) → **`v0.3.0`** (`111,193` nodes @ d6 / `400,979` @ d8), driven by `NmpGuard`, `HistoryPlus`, `SeePruning`, `EvalScaleV2`, and `EvalV2`.
+- **Tactical EPD ([`tests/fixtures/tactical_suite.epd`](tests/fixtures/tactical_suite.epd), 80ms/pos):** **`11/12`** solved (`91.45%` first-move cutoff, `58.83%` TT hit rate).
+- **Conversion EPD ([`tests/conversion/winning.epd`](tests/conversion/winning.epd), 60,000 nodes self-play):** **`37W 5D 0L`** (`0` losses across `42` positions).
 - Full development history and ablation results are logged in [docs/TUNING_LOG.md](docs/TUNING_LOG.md).
 
 ---
